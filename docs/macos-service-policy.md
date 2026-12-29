@@ -15,7 +15,7 @@
 
 - 운영 기본 경로는 `~/.local/share/enuma/`이다. 개발 DB와 운영 DB를 분리하고 배포 전 `DEPLOY_DIR`, `DEPLOY_DB` 재정의 여부를 확인한다.
 - 포트는 `PORT` 지정값, 선택적 로컬 레지스트리 조회값, 앱 기본값 순으로 결정한다. 레지스트리 설치나 별도 저장소 권한을 요구하지 않는다.
-- `deploy-tailnet`은 기본적으로 로컬과 테일넷 주소 및 Serve HTTPS를 사용한다. `TAILNET_ONLY=1`과 `TAILNET_HTTPS=0`은 서로 다른 설정이다. 일반 `deploy`는 이전 Serve 경로를 끌 수 있다. 저장된 설정을 확인하기 전에는 재배포로 상태를 점검하지 않는다.
+- `deploy-tailnet`은 기본적으로 로컬 루프백(`127.0.0.1`) 업스트림과 Tailscale Serve HTTPS(`ts.net` 포트, `IPNExtension`이 테일넷 IPv4/IPv6 바인딩)를 사용해 소켓 충돌 없이 HTTPS를 제공한다. 평문 직접 바인딩은 `TAILNET_HTTPS=0`(로컬+테일넷 IP) 또는 `TAILNET_HTTPS=0 TAILNET_ONLY=1`(테일넷 IP 단독)을 사용한다. 일반 `deploy`는 이전 Serve 경로를 끌 수 있다. 저장된 설정을 확인하기 전에는 재배포로 상태를 점검하지 않는다.
 
 ## 공통 운영 규격 v1과 전환 기준
 

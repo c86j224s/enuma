@@ -71,7 +71,7 @@ bridge:
 	./scripts/gen_bridge.sh
 
 web:
-	cd app && flutter pub get && flutter build web --pwa-strategy=none
+	cd app && flutter pub get && flutter build web
 
 server:
 	PATH="$(CARGO_PATH)" cargo build --release -p enuma_server
