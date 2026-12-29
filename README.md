@@ -41,6 +41,9 @@ make build                       # 실행 없이 웹 + 서버 바이너리만 �
 ### 3. 전용 런타임 배포 + macOS `launchd` 상시 실행 (프로덕션 — 기본 `8797`)
 개발 리포의 빌드/수정 작업과 분리해 `~/.local/share/enuma`에 바이너리·웹 번들·DB를 두고 백그라운드 LaunchAgent 및 Tailscale Serve HTTPS(`ts.net:8797`)로 운영합니다.
 ```bash
+make deploy              # 현재 소스로 로컬 전용 설치
+make update              # 깨끗한 main에서 이 Mac의 설치 설정으로 운영 갱신
+make status              # 설치 버전, 프로세스, 웹과 API 응답 확인
 make deploy-tailnet       # 빌드 후 ~/.local/share/enuma 배포 + launchd(127.0.0.1:8797) 기동 + tailscale serve HTTPS(ts.net:8797) 활성화
 make deploy-tailnet TAILNET_HTTPS=0               # Serve HTTPS 없이 로컬 + Tailnet IPv4 평문 HTTP 직접 바인딩 배포
 make deploy-tailnet TAILNET_HTTPS=0 TAILNET_ONLY=1 # Tailnet IPv4 단독 평문 HTTP 바인딩 배포

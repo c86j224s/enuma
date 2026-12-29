@@ -3,7 +3,7 @@ PORT ?=
 PROD_PORT ?= 8797
 DEV_PORT ?= 8798
 CARGO_PATH := /opt/homebrew/opt/rustup/bin:$(HOME)/.cargo/bin:/opt/homebrew/bin:$(PATH)
-NARU_BIN ?= $(shell command -v naru 2>/dev/null || ([ -x "$(HOME)/gh/c86j224s/naru/target/release/naru" ] && echo "$(HOME)/gh/c86j224s/naru/target/release/naru") || true)
+NARU_BIN ?= $(shell command -v naru 2>/dev/null || ([ -x "$(HOME)/.local/share/naru/current/naru" ] && echo "$(HOME)/.local/share/naru/current/naru") || true)
 NARU_SERVICE ?= enuma
 NARU_PROD_LABEL ?= prod
 NARU_DEV_LABEL ?= dev
@@ -157,3 +157,16 @@ test: verify
 
 verify:
 	./scripts/verify_all.sh
+
+.PHONY: dev update start stop restart status logs health rollback test-ops
+dev: run
+
+update:
+	sh scripts/update.sh
+
+start stop restart status logs health rollback:
+	@DEPLOY_DIR="$(DEPLOY_DIR)" LAUNCHD_LABEL="$(LAUNCHD_LABEL)" python3 -B scripts/service.py $@
+
+test-ops:
+	python3 -B scripts/tests/mac_service_test.py
+	python3 -B scripts/tests/enuma_settings_test.py

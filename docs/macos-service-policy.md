@@ -17,9 +17,11 @@
 - 포트는 `PORT` 지정값, 선택적 로컬 레지스트리 조회값, 앱 기본값 순으로 결정한다. 레지스트리 설치나 별도 저장소 권한을 요구하지 않는다.
 - `deploy-tailnet`은 기본적으로 로컬 루프백(`127.0.0.1`) 업스트림과 Tailscale Serve HTTPS(`ts.net` 포트, `IPNExtension`이 테일넷 IPv4/IPv6 바인딩)를 사용해 소켓 충돌 없이 HTTPS를 제공한다. 평문 직접 바인딩은 `TAILNET_HTTPS=0`(로컬+테일넷 IP) 또는 `TAILNET_HTTPS=0 TAILNET_ONLY=1`(테일넷 IP 단독)을 사용한다. 일반 `deploy`는 이전 Serve 경로를 끌 수 있다. 저장된 설정을 확인하기 전에는 재배포로 상태를 점검하지 않는다.
 
-## 공통 운영 규격 v1과 전환 기준
+`make update`는 기존 LaunchAgent의 주소와 DB 경로를 읽고 Serve 구성을 유지한다. `make stop`도 HTTPS 설정을 남긴다. `deploy-stop`으로 해제한 HTTPS는 `make deploy-tailnet`으로 다시 설정한다. 외부 HTTPS 접속은 별도 확인한다.
 
-**현재 `make update`는 미구현이다.** 아래는 향후 명령을 추가할 때 검증할 동작이다. 명령 존재 여부를 먼저 확인하고 구현과 함께 위 표를 갱신한다.
+## 공통 운영 규격 v1
+
+Python 3.9 이상과 curl이 필요하다. `make test-ops`는 임시 디렉터리에서 갱신과 복구 경로를 검사한다. 기본 추적 대상은 `origin/main`이다. 다른 대상을 쓰면 `DEPLOY_REMOTE`, `DEPLOY_BRANCH`를 지정한다. 사용자 지정 `DEPLOY_DIR`, `LAUNCHD_LABEL`은 명령마다 동일하게 지정한다. `current`와 `previous`가 설치 루트의 `releases/` 아래를 가리킨다. 롤백에는 주소가 같은 두 버전이 필요하다. DB 스키마 호환성과 백업을 먼저 확인한다.
 
 1. `make update`는 이 Mac의 운영 배포를 최신 원격 커밋으로 갱신한다. `make deploy`는 소스를 당겨오지 않는다. 업데이트 전에 배포 브랜치와 upstream을 확인한다. 미커밋 작업, 다른 브랜치, 로컬 전용 커밋, 분기가 있으면 중단한다. 강제 초기화나 자동 stash를 하지 않는다.
 2. 빠른 진행만 허용하고 가져온 원격 커밋과 HEAD를 대조한다. 갱신한 Makefile에서 기존 배포 절차를 호출한다. 이 Mac의 DB, 포트, 자동 실행, 테일넷 직접 연결 및 HTTPS 설정을 유지한다. 기존 설정이 불명확하면 서비스 교체 전에 중단한다. 첫 설치는 기본적으로 로컬에서만 실행한다.

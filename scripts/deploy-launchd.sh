@@ -64,14 +64,6 @@ print_serve_url() {
   fi
 }
 
-xml_escape() {
-  local s="$1"
-  s="${s//&/&amp;}"
-  s="${s//</&lt;}"
-  s="${s//>/&gt;}"
-  printf '%s' "$s"
-}
-
 check_health_all() {
   local addrs="$1"
   local max_tries="${2:-1}"
@@ -110,106 +102,12 @@ read_plist_addr() {
   plutil -extract ProgramArguments.2 raw -o - "$PLIST_PATH" 2>/dev/null || return 1
 }
 
-build_runtime_path() {
-  local base_path="${PATH:-}"
-  local extra="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-  if [ -n "$base_path" ]; then
-    printf '%s:%s' "$base_path" "$extra"
-  else
-    printf '%s' "$extra"
-  fi
+cmd_deploy() {
+  export DEPLOY_DIR DEPLOY_DB LAUNCHD_LABEL SRC_BIN SRC_WEB LISTEN_ADDR TAILNET_SERVE
+  exec python3 -B "$(dirname "$0")/service.py" deploy
 }
 
-cmd_deploy() {
-  if [ ! -x "$SRC_BIN" ]; then
-    echo "Error: server binary not found at $SRC_BIN. Run 'make build' first." >&2
-    exit 1
-  fi
-  if [ ! -f "$SRC_WEB/index.html" ]; then
-    echo "Error: Flutter web bundle not found at $SRC_WEB/index.html. Run 'make build' first." >&2
-    exit 1
-  fi
-
-  mkdir -p "$DEPLOY_DIR/bin" "$DEPLOY_DIR/data" "$DEPLOY_DIR/logs" "$(dirname "$DEPLOY_DB")" "$HOME/Library/LaunchAgents"
-
-  cp "$SRC_BIN" "$DEPLOY_DIR/bin/enuma-server.new"
-  chmod +x "$DEPLOY_DIR/bin/enuma-server.new"
-  mv -f "$DEPLOY_DIR/bin/enuma-server.new" "$DEPLOY_DIR/bin/enuma-server"
-
-  rm -rf "$DEPLOY_DIR/web.new" "$DEPLOY_DIR/web.prev"
-  cp -R "$SRC_WEB" "$DEPLOY_DIR/web.new"
-  if [ -d "$DEPLOY_DIR/web" ]; then
-    mv "$DEPLOY_DIR/web" "$DEPLOY_DIR/web.prev"
-  fi
-  mv "$DEPLOY_DIR/web.new" "$DEPLOY_DIR/web"
-  rm -rf "$DEPLOY_DIR/web.prev"
-
-  local runtime_path
-  runtime_path="$(build_runtime_path)"
-
-  cat > "$PLIST_PATH" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>$(xml_escape "$LAUNCHD_LABEL")</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$(xml_escape "$DEPLOY_DIR/bin/enuma-server")</string>
-    <string>-addr</string>
-    <string>$(xml_escape "$LISTEN_ADDR")</string>
-    <string>-db</string>
-    <string>$(xml_escape "$DEPLOY_DB")</string>
-    <string>-web-dir</string>
-    <string>$(xml_escape "$DEPLOY_DIR/web")</string>
-  </array>
-  <key>WorkingDirectory</key>
-  <string>$(xml_escape "$DEPLOY_DIR")</string>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>$(xml_escape "$LOG_OUT")</string>
-  <key>StandardErrorPath</key>
-  <string>$(xml_escape "$LOG_ERR")</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>HOME</key>
-    <string>$(xml_escape "$HOME")</string>
-    <key>PATH</key>
-    <string>$(xml_escape "$runtime_path")</string>
-    <key>LANG</key>
-    <string>en_US.UTF-8</string>
-  </dict>
-</dict>
-</plist>
-EOF
-
-  echo "Reloading LaunchAgent: $LAUNCHD_LABEL"
-  launchctl bootout "$SERVICE_TARGET" 2>/dev/null || true
-  for _ in 1 2 3 4 5; do
-    if ! launchctl print "$SERVICE_TARGET" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.4
-  done
-
-  launchctl bootstrap "$GUI_DOMAIN" "$PLIST_PATH"
-  launchctl kickstart -k "$SERVICE_TARGET"
-
-  echo "Deployed to $DEPLOY_DIR"
-  echo "  DB:    $DEPLOY_DB"
-  echo "  Plist: $PLIST_PATH"
-  echo "  Logs:  $LOG_OUT / $LOG_ERR"
-  echo "Verifying endpoints:"
-  if ! check_health_all "$LISTEN_ADDR" 15; then
-    echo "--- Recent stderr ($LOG_ERR) ---" >&2
-    tail -n 40 "$LOG_ERR" >&2 || true
-    exit 1
-  fi
-
+cmd_routes() {
   if [ "$TAILNET_SERVE" = "1" ] || [ "$TAILNET_SERVE" = "true" ]; then
     local ts_bin upstream_addr serve_port
     ts_bin="$(find_tailscale_bin)"
@@ -286,7 +184,7 @@ cmd_stop() {
     local serve_port ts_bin
     serve_port="$(tr -d '[:space:]' < "$SERVE_MARKER")"
     ts_bin="$(find_tailscale_bin)"
-    if [ -n "$ts_bin" ] && [ -n "$prev_port" ]; then
+    if [ -n "$ts_bin" ] && [ -n "$serve_port" ]; then
       "$ts_bin" serve --https="$serve_port" off >/dev/null 2>&1 || true
       echo "Disabled Tailscale Serve HTTPS on port $serve_port"
     fi
@@ -301,6 +199,7 @@ cmd_stop() {
 
 case "$CMD" in
   deploy) cmd_deploy ;;
+  routes) cmd_routes ;;
   status) cmd_status ;;
   logs)   cmd_logs ;;
   stop)   cmd_stop ;;
