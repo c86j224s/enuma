@@ -1,25 +1,47 @@
-import 'dart:math' as math;
-
 import 'cosmos_models.dart';
 
 class _StubCosmosDataSource implements CosmosDataSource {
-  CosmosFrameView? _frame;
+  final InMemoryFallbackStore _store = InMemoryFallbackStore();
+  late CosmosFrameView _frame = _store.buildFrame();
 
   @override
-  Future<CosmosFrameView> initialize({int starCount = 10000}) async {
-    _frame = buildFallbackFlatCosmos(starCount);
-    return _frame!;
+  Future<CosmosFrameView> initialize() async {
+    _frame = _store.buildFrame();
+    return _frame;
   }
 
   @override
-  CosmosFrameView stepTick(double phase) {
-    final CosmosFrameView current = _frame ?? buildFallbackFlatCosmos(10000);
-    for (int i = 0; i < current.starCount; i += 16) {
-      final int idx = i * kStarStride + 4;
-      final double delta = math.sin(i * 0.13 + phase) * 0.015;
-      current.starBuffer[idx] = (current.starBuffer[idx] + delta).clamp(0.2, 1.35);
-    }
-    return current;
+  CosmosFrameView stepTick(double phase) => _frame;
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel)> captureStar(String rawInput) async {
+    final StarDocumentModel doc = _store.capture(rawInput);
+    _frame = _store.buildFrame();
+    return (_frame, doc);
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel)> updateStar(
+    int starId,
+    String newRawBody,
+  ) async {
+    final StarDocumentModel doc = _store.update(starId, newRawBody);
+    _frame = _store.buildFrame();
+    return (_frame, doc);
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel?)> selectStar(int? starId) async {
+    final StarDocumentModel? doc = _store.select(starId);
+    _frame = _store.buildFrame();
+    return (_frame, doc);
+  }
+
+  @override
+  Future<CosmosFrameView> seedBenchmarkStars(int count) async {
+    final InMemoryFallbackStore bulk = InMemoryFallbackStore(initialCount: count);
+    _frame = bulk.buildFrame();
+    return _frame;
   }
 }
 

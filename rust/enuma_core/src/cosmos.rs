@@ -1,29 +1,17 @@
-use std::sync::{OnceLock, RwLock};
+use crate::db::{CosmosDb, StarDocumentRecord, StarLabelRow};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 /// Node buffer stride: `[x, y, radius, cluster_id, energy]` (5 floats = 20 bytes).
 pub const STAR_STRIDE: usize = 5;
 /// Edge buffer stride: `[x1, y1, x2, y2]` (4 floats = 16 bytes).
 pub const EDGE_STRIDE: usize = 4;
-/// Binary wire header byte size (8-byte aligned for direct Float32List view).
-pub const WIRE_HEADER_BYTES: usize = 32;
+/// Binary wire header byte size (40 bytes, 8-byte aligned for direct Float32List views).
+pub const WIRE_HEADER_BYTES: usize = 40;
 
 pub const DEFAULT_STAR_COUNT: usize = 10_000;
-
-const CONSTELLATION_NAMES: [&str; 12] = [
-    "아키텍처",
-    "그래픽스 · 셰이더",
-    "러스트 · FFI",
-    "일기 · 사유",
-    "시스템 설계",
-    "알고리즘",
-    "제품 · UX",
-    "독서 · 인사이트",
-    "물리 시뮬레이션",
-    "데이터베이스",
-    "네트워크 · 테일넷",
-    "아이디어 파편",
-];
 
 #[derive(Clone, Debug)]
 pub struct ConstellationInfo {
@@ -45,190 +33,238 @@ pub struct RawBufferInfo {
 pub struct EngineTelemetry {
     pub star_count: u32,
     pub synapse_count: u32,
+    pub pulse_synapse_count: u32,
     pub generation: u64,
     pub last_tick_micros: u32,
+    pub last_query_micros: u32,
 }
 
+/// Pinned-capacity flat buffer arena so pointer views stay valid and zero-copy across frames.
 pub struct CosmosEngine {
-    star_buffer: Box<[f32]>,
-    edge_buffer: Box<[f32]>,
+    db: CosmosDb,
+    star_buffer: Vec<f32>,
+    base_energies: Vec<f32>,
+    edge_buffer: Vec<f32>,
+    pulse_edge_buffer: Vec<f32>,
+    star_labels: Vec<StarLabelRow>,
+    id_to_index: HashMap<i64, usize>,
     constellations: Vec<ConstellationInfo>,
+    focused_star_id: Option<i64>,
+    ignition_decay: f32,
     generation: u64,
     last_tick_micros: u32,
+    last_query_micros: u32,
 }
 
-#[derive(Clone, Copy)]
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    const fn new(seed: u64) -> Self {
-        Self(seed)
+fn default_db_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("ENUMA_DB_PATH") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit);
+        }
     }
-
-    #[inline]
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("enuma")
+            .join("data")
+            .join("enuma.db");
     }
-
-    #[inline]
-    fn next_f32(&mut self) -> f32 {
-        let bits = (self.next_u64() >> 40) as u32;
-        (bits as f32) * (1.0 / ((1u32 << 24) as f32))
+    if let Ok(appdata) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(appdata).join("Enuma").join("enuma.db");
     }
-
-    /// Approximate standard normal via Irwin-Hall (sum of 4 uniforms - 2) * scale.
-    #[inline]
-    fn next_gaussian(&mut self) -> f32 {
-        let sum = self.next_f32() + self.next_f32() + self.next_f32() + self.next_f32();
-        (sum - 2.0) * 1.732_050_8
-    }
+    PathBuf::from("./data/enuma.db")
 }
 
 impl CosmosEngine {
-    pub fn generate_dummy_cosmos(star_count: usize) -> Self {
+    pub fn open_with_db(path: &Path) -> Result<Self, String> {
+        let db = CosmosDb::open(path)?;
+        let mut engine = Self {
+            db,
+            star_buffer: Vec::with_capacity(1024 * STAR_STRIDE),
+            base_energies: Vec::with_capacity(1024),
+            edge_buffer: Vec::with_capacity(2048 * EDGE_STRIDE),
+            pulse_edge_buffer: Vec::with_capacity(64 * EDGE_STRIDE),
+            star_labels: Vec::new(),
+            id_to_index: HashMap::new(),
+            constellations: Vec::new(),
+            focused_star_id: None,
+            ignition_decay: 0.0,
+            generation: 0,
+            last_tick_micros: 0,
+            last_query_micros: 0,
+        };
+        engine.sync_buffers_from_db(None, &[])?;
+        Ok(engine)
+    }
+
+    pub fn open_in_memory_seeded(star_count: usize) -> Result<Self, String> {
+        let mut db = CosmosDb::open_in_memory()?;
+        if star_count > 0 {
+            db.seed_bulk_stars(star_count)?;
+        }
+        let mut engine = Self {
+            db,
+            star_buffer: Vec::with_capacity(star_count.max(16) * STAR_STRIDE),
+            base_energies: Vec::with_capacity(star_count.max(16)),
+            edge_buffer: Vec::with_capacity(star_count.max(16) * EDGE_STRIDE),
+            pulse_edge_buffer: Vec::with_capacity(64 * EDGE_STRIDE),
+            star_labels: Vec::new(),
+            id_to_index: HashMap::new(),
+            constellations: Vec::new(),
+            focused_star_id: None,
+            ignition_decay: 0.0,
+            generation: 0,
+            last_tick_micros: 0,
+            last_query_micros: 0,
+        };
+        engine.sync_buffers_from_db(None, &[])?;
+        Ok(engine)
+    }
+
+    fn sync_buffers_from_db(
+        &mut self,
+        highlight_star: Option<i64>,
+        pulse_neighbors: &[i64],
+    ) -> Result<(), String> {
         let started = Instant::now();
-        let count = star_count.max(1);
-        let mut rng = SplitMix64::new(0xE40A_2026_1229_0001);
+        let (raw_clusters, raw_stars, raw_edges) = self.db.load_topology_snapshot()?;
 
-        let cluster_total = CONSTELLATION_NAMES.len();
-        let mut centers = Vec::with_capacity(cluster_total);
-
-        // Arrange 12 constellations along 3 spiral galaxy arms in world space (-2400..2400).
-        for (idx, name) in CONSTELLATION_NAMES.iter().enumerate() {
-            let arm = (idx % 3) as f32;
-            let rank = (idx / 3) as f32;
-            let base_angle =
-                arm * (std::f32::consts::TAU / 3.0) + rank * 0.62 + (rng.next_f32() - 0.5) * 0.18;
-            let radial = 360.0 + rank * 440.0 + (rng.next_f32() - 0.5) * 90.0;
-            let cx = base_angle.cos() * radial;
-            let cy = base_angle.sin() * radial * 0.78;
-            centers.push(ConstellationInfo {
-                id: idx as u32,
-                name: (*name).to_string(),
-                center_x: cx,
-                center_y: cy,
-                star_count: 0,
+        // Map DB constellation IDs to compact 0..K palette indices for shader/atlas coloring.
+        let mut cluster_slot_map: HashMap<u32, u32> = HashMap::with_capacity(raw_clusters.len());
+        self.constellations.clear();
+        for (slot, c) in raw_clusters.into_iter().enumerate() {
+            let slot_u32 = slot as u32;
+            cluster_slot_map.insert(c.id, slot_u32);
+            self.constellations.push(ConstellationInfo {
+                id: slot_u32,
+                name: c.name,
+                center_x: c.center_x,
+                center_y: c.center_y,
+                star_count: c.star_count,
             });
         }
 
-        let mut stars = vec![0.0_f32; count * STAR_STRIDE];
-        let mut cluster_members: Vec<Vec<usize>> = vec![Vec::new(); cluster_total];
+        self.star_buffer.clear();
+        self.base_energies.clear();
+        self.star_labels.clear();
+        self.id_to_index.clear();
 
-        for i in 0..count {
-            let cluster_idx = (i * 7 + (rng.next_u64() as usize % 5)) % cluster_total;
-            centers[cluster_idx].star_count += 1;
-            cluster_members[cluster_idx].push(i);
+        self.star_buffer.reserve(raw_stars.len() * STAR_STRIDE);
+        self.base_energies.reserve(raw_stars.len());
+        self.star_labels.reserve(raw_stars.len());
 
-            let c = &centers[cluster_idx];
-            // Dense constellation core + sparse outer halo stars.
-            let spread = if rng.next_f32() < 0.78 { 155.0 } else { 340.0 };
-            let angle_skew = c.center_y.atan2(c.center_x) + std::f32::consts::FRAC_PI_4;
-            let gx = rng.next_gaussian() * spread;
-            let gy = rng.next_gaussian() * (spread * 0.68);
-            let cos_a = angle_skew.cos();
-            let sin_a = angle_skew.sin();
-
-            let x = c.center_x + gx * cos_a - gy * sin_a;
-            let y = c.center_y + gx * sin_a + gy * cos_a;
-
-            // ~12% of stars represent richer multi-line Document nodes (larger mass/radius).
-            let roll = rng.next_f32();
-            let (radius, energy) = if roll > 0.965 {
-                (4.2 + rng.next_f32() * 1.8, 0.95 + rng.next_f32() * 0.30)
-            } else if roll > 0.86 {
-                (2.6 + rng.next_f32() * 1.2, 0.72 + rng.next_f32() * 0.25)
+        for (idx, s) in raw_stars.into_iter().enumerate() {
+            let palette_slot = cluster_slot_map.get(&s.cluster_id).copied().unwrap_or(0);
+            let base_energy = if Some(s.id) == highlight_star {
+                1.85
+            } else if pulse_neighbors.contains(&s.id) {
+                1.20
             } else {
-                (1.15 + rng.next_f32() * 1.15, 0.32 + rng.next_f32() * 0.48)
+                s.energy.clamp(0.45, 1.05)
             };
 
-            let base = i * STAR_STRIDE;
-            stars[base] = x;
-            stars[base + 1] = y;
-            stars[base + 2] = radius;
-            stars[base + 3] = cluster_idx as f32;
-            stars[base + 4] = energy;
+            self.id_to_index.insert(s.id, idx);
+            self.base_energies.push(base_energy);
+            self.star_buffer.extend_from_slice(&[
+                s.pos_x,
+                s.pos_y,
+                s.radius,
+                palette_slot as f32,
+                base_energy,
+            ]);
+            self.star_labels.push(StarLabelRow {
+                id: s.id,
+                title: s.title,
+                is_document: s.is_document || s.char_count > 85,
+                cluster_id: palette_slot,
+            });
         }
 
-        // Build intra-constellation local synapses + sparse inter-constellation bridges.
-        // Kept proportional to star_count (~1.2x edges) for crisp 1px astronomical filaments.
-        let mut edges = Vec::with_capacity(count * EDGE_STRIDE);
-        for members in &cluster_members {
-            if members.len() < 2 {
+        self.edge_buffer.clear();
+        self.pulse_edge_buffer.clear();
+        self.edge_buffer.reserve(raw_edges.len() * EDGE_STRIDE);
+
+        for e in raw_edges {
+            let (Some(&ia), Some(&ib)) = (
+                self.id_to_index.get(&e.src_id),
+                self.id_to_index.get(&e.dst_id),
+            ) else {
                 continue;
-            }
-            // Anchor hub stars (first few stars in each constellation).
-            let hub_count = members.len().min(6);
-            for (local_idx, &star_idx) in members.iter().enumerate() {
-                let s_off = star_idx * STAR_STRIDE;
-                let sx = stars[s_off];
-                let sy = stars[s_off + 1];
+            };
+            let ax = self.star_buffer[ia * STAR_STRIDE];
+            let ay = self.star_buffer[ia * STAR_STRIDE + 1];
+            let bx = self.star_buffer[ib * STAR_STRIDE];
+            let by = self.star_buffer[ib * STAR_STRIDE + 1];
+            self.edge_buffer.extend_from_slice(&[ax, ay, bx, by]);
 
-                // Connect to nearest local neighbor in a small deterministic window.
-                let window_end = (local_idx + 14).min(members.len());
-                let mut best_target = None;
-                let mut best_dist_sq = f32::MAX;
-                for &cand_idx in &members[(local_idx + 1)..window_end] {
-                    let c_off = cand_idx * STAR_STRIDE;
-                    let dx = stars[c_off] - sx;
-                    let dy = stars[c_off + 1] - sy;
-                    let d2 = dx * dx + dy * dy;
-                    if d2 < best_dist_sq {
-                        best_dist_sq = d2;
-                        best_target = Some(cand_idx);
-                    }
-                }
-
-                if let Some(target_idx) = best_target {
-                    if best_dist_sq < 210.0 * 210.0 {
-                        let t_off = target_idx * STAR_STRIDE;
-                        edges.extend_from_slice(&[sx, sy, stars[t_off], stars[t_off + 1]]);
-                    }
-                }
-
-                // Occasional filament back to constellation hub.
-                if local_idx >= hub_count && local_idx % 9 == 0 {
-                    let hub_idx = members[local_idx % hub_count];
-                    let h_off = hub_idx * STAR_STRIDE;
-                    let dx = stars[h_off] - sx;
-                    let dy = stars[h_off + 1] - sy;
-                    if dx * dx + dy * dy < 320.0 * 320.0 {
-                        edges.extend_from_slice(&[sx, sy, stars[h_off], stars[h_off + 1]]);
-                    }
+            if let Some(focus_id) = highlight_star {
+                if e.src_id == focus_id || e.dst_id == focus_id {
+                    self.pulse_edge_buffer.extend_from_slice(&[ax, ay, bx, by]);
                 }
             }
         }
 
-        // Inter-constellation long-range bridges between primary hubs.
-        for c_idx in 0..cluster_total {
-            let next_idx = (c_idx + 1) % cluster_total;
-            if let (Some(&a), Some(&b)) = (
-                cluster_members[c_idx].first(),
-                cluster_members[next_idx].first(),
-            ) {
-                let a_off = a * STAR_STRIDE;
-                let b_off = b * STAR_STRIDE;
-                edges.extend_from_slice(&[
-                    stars[a_off],
-                    stars[a_off + 1],
-                    stars[b_off],
-                    stars[b_off + 1],
-                ]);
-            }
+        self.focused_star_id = highlight_star;
+        if highlight_star.is_some() {
+            self.ignition_decay = 1.0;
         }
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.last_tick_micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        Ok(())
+    }
 
-        let elapsed_micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+    pub fn capture_star(&mut self, raw_input: &str) -> Result<StarDocumentRecord, String> {
+        let started = Instant::now();
+        let (doc, neighbors) = self.db.capture_star(raw_input)?;
+        self.sync_buffers_from_db(Some(doc.id), &neighbors)?;
+        self.last_query_micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        Ok(doc)
+    }
 
-        Self {
-            star_buffer: stars.into_boxed_slice(),
-            edge_buffer: edges.into_boxed_slice(),
-            constellations: centers,
-            generation: 1,
-            last_tick_micros: elapsed_micros,
+    pub fn update_star(
+        &mut self,
+        star_id: i64,
+        new_raw_body: &str,
+    ) -> Result<StarDocumentRecord, String> {
+        let started = Instant::now();
+        let (doc, neighbors) = self.db.update_star(star_id, new_raw_body)?;
+        self.sync_buffers_from_db(Some(doc.id), &neighbors)?;
+        self.last_query_micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        Ok(doc)
+    }
+
+    pub fn select_star(&mut self, star_id: Option<i64>) -> Result<Option<StarDocumentRecord>, String> {
+        let Some(id) = star_id else {
+            self.pulse_edge_buffer.clear();
+            self.focused_star_id = None;
+            self.generation = self.generation.wrapping_add(1);
+            return Ok(None);
+        };
+        let started = Instant::now();
+        let doc = self.db.get_star_document(id)?;
+        if let Some(ref d) = doc {
+            let neighbors: Vec<i64> = d.connected_stars.iter().map(|c| c.star_id).collect();
+            self.sync_buffers_from_db(Some(d.id), &neighbors)?;
         }
+        self.last_query_micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        Ok(doc)
+    }
+
+    pub fn get_star_document(&self, star_id: i64) -> Result<Option<StarDocumentRecord>, String> {
+        self.db.get_star_document(star_id)
+    }
+
+    pub fn search_stars(&mut self, query: &str, limit: usize) -> Result<Vec<i64>, String> {
+        let (ids, micros) = self.db.search_fts(query, limit)?;
+        self.last_query_micros = micros;
+        Ok(ids)
+    }
+
+    pub fn seed_bulk_stars(&mut self, count: usize) -> Result<EngineTelemetry, String> {
+        self.db.seed_bulk_stars(count)?;
+        self.sync_buffers_from_db(None, &[])?;
+        Ok(self.telemetry())
     }
 
     #[inline]
@@ -242,13 +278,13 @@ impl CosmosEngine {
     }
 
     #[inline]
-    pub fn star_slice(&self) -> &[f32] {
-        &self.star_buffer
+    pub fn pulse_synapse_count(&self) -> usize {
+        self.pulse_edge_buffer.len() / EDGE_STRIDE
     }
 
     #[inline]
-    pub fn edge_slice(&self) -> &[f32] {
-        &self.edge_buffer
+    pub fn star_labels(&self) -> &[StarLabelRow] {
+        &self.star_labels
     }
 
     #[inline]
@@ -261,8 +297,10 @@ impl CosmosEngine {
         EngineTelemetry {
             star_count: self.star_count() as u32,
             synapse_count: self.synapse_count() as u32,
+            pulse_synapse_count: self.pulse_synapse_count() as u32,
             generation: self.generation,
             last_tick_micros: self.last_tick_micros,
+            last_query_micros: self.last_query_micros,
         }
     }
 
@@ -284,52 +322,92 @@ impl CosmosEngine {
         }
     }
 
-    /// Simulates one flat-buffer snapshot tick (Slice 1 baseline for `< 4ms` gate).
+    #[inline]
+    pub fn pulse_edge_raw_info(&self) -> RawBufferInfo {
+        RawBufferInfo {
+            ptr_addr: self.pulse_edge_buffer.as_ptr() as usize,
+            float_len: self.pulse_edge_buffer.len(),
+            generation: self.generation,
+        }
+    }
+
     pub fn step_snapshot_tick(&mut self, phase: f32) -> u32 {
         let started = Instant::now();
-        // Subtle deterministic stellar breathing on energy channel (index + 4) without heap alloc.
         let star_total = self.star_count();
-        for i in (0..star_total).step_by(16) {
-            let idx = i * STAR_STRIDE + 4;
-            let base_e = self.star_buffer[idx];
-            let delta = ((i as f32 * 0.13 + phase).sin()) * 0.015;
-            self.star_buffer[idx] = (base_e + delta).clamp(0.20, 1.35);
+
+        if self.ignition_decay > 0.005 {
+            self.ignition_decay = (self.ignition_decay * 0.965).max(0.0);
         }
-        self.generation = self.generation.wrapping_add(1);
+
+        let stride_step = if star_total > 2048 { 16 } else { 1 };
+        for i in (0..star_total).step_by(stride_step) {
+            let idx = i * STAR_STRIDE + 4;
+            let base = self.base_energies.get(i).copied().unwrap_or(0.8);
+            let breath = ((i as f32 * 0.37 + phase).sin()) * 0.04;
+            self.star_buffer[idx] = (base + breath).clamp(0.22, 1.95);
+        }
+
+        if let Some(focus_id) = self.focused_star_id {
+            if let Some(&focus_idx) = self.id_to_index.get(&focus_id) {
+                let pulse = 1.25 + (phase * 3.2).sin().abs() * 0.45 + self.ignition_decay * 0.35;
+                self.star_buffer[focus_idx * STAR_STRIDE + 4] = pulse;
+            }
+        }
+
         let micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         self.last_tick_micros = micros;
         micros
     }
 
-    /// Packs header + contiguous IEEE-754 little-endian f32 buffers (zero JSON coordinates).
+    /// Packs 40-byte aligned header + contiguous IEEE-754 little-endian f32 buffers:
+    /// `[Header 40B][star_buffer][edge_buffer][pulse_edge_buffer]` (zero JSON coordinates).
     pub fn pack_binary_frame(&self) -> Vec<u8> {
-        let star_bytes_len = self.star_buffer.len() * std::mem::size_of::<f32>();
-        let edge_bytes_len = self.edge_buffer.len() * std::mem::size_of::<f32>();
-        let mut out = Vec::with_capacity(WIRE_HEADER_BYTES + star_bytes_len + edge_bytes_len);
+        let star_bytes = self.star_buffer.len() * 4;
+        let edge_bytes = self.edge_buffer.len() * 4;
+        let pulse_bytes = self.pulse_edge_buffer.len() * 4;
+        let mut out = Vec::with_capacity(WIRE_HEADER_BYTES + star_bytes + edge_bytes + pulse_bytes);
 
         out.extend_from_slice(b"ENUM");
-        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&2_u32.to_le_bytes());
         out.extend_from_slice(&(self.star_count() as u32).to_le_bytes());
         out.extend_from_slice(&(self.synapse_count() as u32).to_le_bytes());
         out.extend_from_slice(&self.generation.to_le_bytes());
         out.extend_from_slice(&self.last_tick_micros.to_le_bytes());
+        out.extend_from_slice(&self.last_query_micros.to_le_bytes());
+        out.extend_from_slice(&(self.pulse_synapse_count() as u32).to_le_bytes());
         out.extend_from_slice(&0_u32.to_le_bytes());
         debug_assert_eq!(out.len(), WIRE_HEADER_BYTES);
 
-        for &v in self.star_buffer.iter() {
+        for &v in &self.star_buffer {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        for &v in self.edge_buffer.iter() {
+        for &v in &self.edge_buffer {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &self.pulse_edge_buffer {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out
     }
 }
 
-static GLOBAL_ENGINE: OnceLock<RwLock<CosmosEngine>> = OnceLock::new();
+static GLOBAL_ENGINE: OnceLock<Mutex<CosmosEngine>> = OnceLock::new();
+static CONFIGURED_DB_PATH: OnceLock<PathBuf> = OnceLock::new();
 
-pub fn global_engine() -> &'static RwLock<CosmosEngine> {
-    GLOBAL_ENGINE.get_or_init(|| RwLock::new(CosmosEngine::generate_dummy_cosmos(DEFAULT_STAR_COUNT)))
+pub fn configure_db_path(path: PathBuf) {
+    let _ = CONFIGURED_DB_PATH.set(path);
+}
+
+pub fn global_engine() -> &'static Mutex<CosmosEngine> {
+    GLOBAL_ENGINE.get_or_init(|| {
+        let path = CONFIGURED_DB_PATH
+            .get()
+            .cloned()
+            .unwrap_or_else(default_db_path);
+        let engine = CosmosEngine::open_with_db(&path)
+            .unwrap_or_else(|_| CosmosEngine::open_in_memory_seeded(0).expect("fallback memory db"));
+        Mutex::new(engine)
+    })
 }
 
 #[cfg(test)]
@@ -337,44 +415,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dummy_cosmos_matches_flat_buffer_stride_contract() {
-        let engine = CosmosEngine::generate_dummy_cosmos(DEFAULT_STAR_COUNT);
-        assert_eq!(engine.star_count(), 10_000);
-        assert_eq!(engine.star_slice().len(), 10_000 * STAR_STRIDE);
-        assert_eq!(engine.edge_slice().len() % EDGE_STRIDE, 0);
-        assert!(engine.synapse_count() > 5_000);
+    fn persisted_capture_updates_flat_buffers_and_pulse_edges() {
+        let mut engine = CosmosEngine::open_in_memory_seeded(0).expect("memory engine");
+        let doc1 = engine
+            .capture_star("첫 번째 아키텍처 노트 [[아키텍처]] #코어")
+            .expect("capture 1");
+        let doc2 = engine
+            .capture_star("# 두 번째 연결 문서 [[아키텍처]] #코어\n- 멀티라인 본문입니다.")
+            .expect("capture 2");
 
-        for chunk in engine.star_slice().chunks_exact(STAR_STRIDE) {
-            assert!(chunk[0].is_finite() && chunk[1].is_finite());
-            assert!(chunk[2] > 0.5);
-            assert!((0.0..12.0).contains(&chunk[3]));
-            assert!(chunk[4] > 0.0);
-        }
+        assert_eq!(engine.star_count(), 2);
+        assert!(engine.synapse_count() >= 1);
+        assert!(engine.pulse_synapse_count() >= 1);
+        assert_eq!(doc2.constellation_name, "아키텍처");
+        assert!(doc2.is_document);
+        assert_eq!(doc1.cluster_id, doc2.cluster_id);
 
         let packed = engine.pack_binary_frame();
         assert_eq!(&packed[0..4], b"ENUM");
         assert_eq!(
             packed.len(),
-            WIRE_HEADER_BYTES + (engine.star_slice().len() + engine.edge_slice().len()) * 4
+            WIRE_HEADER_BYTES
+                + (engine.star_count() * STAR_STRIDE
+                    + engine.synapse_count() * EDGE_STRIDE
+                    + engine.pulse_synapse_count() * EDGE_STRIDE)
+                    * 4
         );
     }
 
     #[test]
     fn bench_smoke() {
-        let mut engine = CosmosEngine::generate_dummy_cosmos(DEFAULT_STAR_COUNT);
-        // Warm-up tick
-        let _ = engine.step_snapshot_tick(0.1);
+        let mut engine =
+            CosmosEngine::open_in_memory_seeded(DEFAULT_STAR_COUNT).expect("10k sqlite engine");
+        assert_eq!(engine.star_count(), 10_000);
 
-        let iterations = 50_u32;
-        let started = Instant::now();
-        for step in 0..iterations {
+        // 1. 10,000-node tick budget (< 4ms)
+        let _ = engine.step_snapshot_tick(0.1);
+        let tick_iters = 50_u32;
+        let t0 = Instant::now();
+        for step in 0..tick_iters {
             let _ = engine.step_snapshot_tick(step as f32 * 0.05);
         }
-        let avg_tick = started.elapsed() / iterations;
+        let avg_tick_ms = (t0.elapsed().as_secs_f64() * 1000.0) / f64::from(tick_iters);
         assert!(
-            avg_tick.as_secs_f64() * 1000.0 < 4.0,
-            "10,000-node snapshot tick exceeded 4ms budget: {:?}",
-            avg_tick
+            avg_tick_ms < 4.0,
+            "10,000-node tick exceeded 4ms budget: {avg_tick_ms:.3}ms"
+        );
+
+        // 2. 10,000-node SQLite FTS5 search budget (< 1ms)
+        let _ = engine.search_stars("제로카피", 25).expect("warmup fts");
+        let fts_iters = 50_u32;
+        let f0 = Instant::now();
+        for _ in 0..fts_iters {
+            let hits = engine.search_stars("제로카피", 25).expect("fts query");
+            assert!(!hits.is_empty());
+        }
+        let avg_fts_ms = (f0.elapsed().as_secs_f64() * 1000.0) / f64::from(fts_iters);
+        assert!(
+            avg_fts_ms < 1.0,
+            "10,000-node FTS5 search exceeded 1ms budget: {avg_fts_ms:.3}ms"
         );
     }
 }

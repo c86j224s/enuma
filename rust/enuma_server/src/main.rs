@@ -1,7 +1,8 @@
-use enuma_core::cosmos::{global_engine, CosmosEngine, DEFAULT_STAR_COUNT};
+use enuma_core::cosmos::{configure_db_path, global_engine, CosmosEngine};
+use enuma_core::db::StarDocumentRecord;
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -85,7 +86,7 @@ fn parse_args() -> Result<ServerConfig, String> {
 }
 
 fn json_escape(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len());
+    let mut escaped = String::with_capacity(input.len() + 8);
     for ch in input.chars() {
         match ch {
             '"' => escaped.push_str("\\\""),
@@ -93,10 +94,60 @@ fn json_escape(input: &str) -> String {
             '\n' => escaped.push_str("\\n"),
             '\r' => escaped.push_str("\\r"),
             '\t' => escaped.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                escaped.push_str(&format!("\\u{:04x}", c as u32));
+            }
             c => escaped.push(c),
         }
     }
     escaped
+}
+
+fn serialize_star_doc_json(d: &StarDocumentRecord) -> String {
+    let tags_json: Vec<String> = d
+        .tags
+        .iter()
+        .map(|t| format!("\"{}\"", json_escape(t)))
+        .collect();
+    let links_json: Vec<String> = d
+        .links
+        .iter()
+        .map(|l| format!("\"{}\"", json_escape(l)))
+        .collect();
+    let conn_json: Vec<String> = d
+        .connected_stars
+        .iter()
+        .map(|c| {
+            format!(
+                r#"{{"star_id":{},"title":"{}","constellation_name":"{}","synapse_kind":{},"weight":{:.3}}}"#,
+                c.star_id,
+                json_escape(&c.title),
+                json_escape(&c.constellation_name),
+                c.synapse_kind,
+                c.weight
+            )
+        })
+        .collect();
+
+    format!(
+        r#"{{"id":{},"title":"{}","body":"{}","char_count":{},"is_document":{},"cluster_id":{},"constellation_name":"{}","pos_x":{:.3},"pos_y":{:.3},"radius":{:.3},"energy":{:.3},"tags":[{}],"links":[{}],"connected_stars":[{}],"created_epoch_ms":{},"updated_epoch_ms":{}}}"#,
+        d.id,
+        json_escape(&d.title),
+        json_escape(&d.body),
+        d.char_count,
+        d.is_document,
+        d.cluster_id,
+        json_escape(&d.constellation_name),
+        d.pos_x,
+        d.pos_y,
+        d.radius,
+        d.energy,
+        tags_json.join(","),
+        links_json.join(","),
+        conn_json.join(","),
+        d.created_epoch_ms,
+        d.updated_epoch_ms
+    )
 }
 
 fn content_type_for(path: &Path) -> &'static str {
@@ -146,7 +197,7 @@ fn write_response(
     cache_control: &str,
 ) {
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -166,12 +217,22 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
         return;
     }
 
-    // Drain headers
+    let mut content_length: usize = 0;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
             break;
         }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                content_length = val.trim().parse::<usize>().unwrap_or(0).min(4 * 1024 * 1024);
+            }
+        }
+    }
+
+    let mut body_bytes = vec![0_u8; content_length];
+    if content_length > 0 && reader.read_exact(&mut body_bytes).is_err() {
+        return;
     }
 
     let mut parts = request_line.split_whitespace();
@@ -184,29 +245,20 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
         return;
     }
 
-    if method != "GET" && method != "HEAD" {
-        write_response(
-            &mut stream,
-            "405 Method Not Allowed",
-            "application/json; charset=utf-8",
-            br#"{"error":"method not allowed"}"#,
-            "no-store",
-        );
-        return;
-    }
-
-    match path {
-        "/api/v1/health" => {
+    match (method, path) {
+        ("GET", "/api/v1/health") | ("HEAD", "/api/v1/health") => {
             let guard = global_engine()
-                .read()
+                .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let t = guard.telemetry();
             let body = format!(
-                r#"{{"status":"ok","service":"enuma","stars":{},"synapses":{},"generation":{},"last_tick_micros":{},"db":"{}"}}"#,
+                r#"{{"status":"ok","service":"enuma","stars":{},"synapses":{},"pulse_synapses":{},"generation":{},"last_tick_micros":{},"last_query_micros":{},"db":"{}"}}"#,
                 t.star_count,
                 t.synapse_count,
+                t.pulse_synapse_count,
                 t.generation,
                 t.last_tick_micros,
+                t.last_query_micros,
                 json_escape(&cfg.db_path.display().to_string())
             );
             write_response(
@@ -217,10 +269,10 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 "no-store",
             );
         }
-        "/api/v1/frame.bin" => {
+        ("GET", "/api/v1/frame.bin") => {
             let payload = {
                 let guard = global_engine()
-                    .read()
+                    .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.pack_binary_frame()
             };
@@ -232,10 +284,10 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 "no-store",
             );
         }
-        "/api/v1/constellations" => {
+        ("GET", "/api/v1/constellations") => {
             let body = {
                 let guard = global_engine()
-                    .read()
+                    .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let items: Vec<String> = guard
                     .constellations()
@@ -261,7 +313,207 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 "no-store",
             );
         }
-        _ => {
+        ("GET", "/api/v1/labels") => {
+            let body = {
+                let guard = global_engine()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let items: Vec<String> = guard
+                    .star_labels()
+                    .iter()
+                    .map(|s| {
+                        format!(
+                            r#"{{"id":{},"title":"{}","is_document":{},"cluster_id":{}}}"#,
+                            s.id,
+                            json_escape(&s.title),
+                            s.is_document,
+                            s.cluster_id
+                        )
+                    })
+                    .collect();
+                format!("[{}]", items.join(","))
+            };
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                body.as_bytes(),
+                "no-store",
+            );
+        }
+        ("POST", "/api/v1/stars") => {
+            let raw_text = String::from_utf8_lossy(&body_bytes);
+            let result = {
+                let mut guard = global_engine()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.capture_star(&raw_text)
+            };
+            match result {
+                Ok(doc) => {
+                    let json = serialize_star_doc_json(&doc);
+                    write_response(
+                        &mut stream,
+                        "201 Created",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                        "no-store",
+                    );
+                }
+                Err(err) => {
+                    let json = format!(r#"{{"error":"{}"}}"#, json_escape(&err));
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                        "no-store",
+                    );
+                }
+            }
+        }
+        ("POST", "/api/v1/select/none") => {
+            {
+                let mut guard = global_engine()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let _ = guard.select_star(None);
+            }
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                br#"{"selected":null}"#,
+                "no-store",
+            );
+        }
+        _ if path.starts_with("/api/v1/stars/") => {
+            let id_part = path.trim_start_matches("/api/v1/stars/");
+            let Ok(star_id) = id_part.parse::<i64>() else {
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"invalid star id"}"#,
+                    "no-store",
+                );
+                return;
+            };
+
+            match method {
+                "GET" => {
+                    let res = {
+                        let mut guard = global_engine()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.select_star(Some(star_id))
+                    };
+                    match res {
+                        Ok(Some(doc)) => {
+                            let json = serialize_star_doc_json(&doc);
+                            write_response(
+                                &mut stream,
+                                "200 OK",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                                "no-store",
+                            );
+                        }
+                        Ok(None) => write_response(
+                            &mut stream,
+                            "404 Not Found",
+                            "application/json; charset=utf-8",
+                            br#"{"error":"star not found"}"#,
+                            "no-store",
+                        ),
+                        Err(err) => {
+                            let json = format!(r#"{{"error":"{}"}}"#, json_escape(&err));
+                            write_response(
+                                &mut stream,
+                                "500 Internal Server Error",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                                "no-store",
+                            );
+                        }
+                    }
+                }
+                "PUT" => {
+                    let raw_text = String::from_utf8_lossy(&body_bytes);
+                    let res = {
+                        let mut guard = global_engine()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.update_star(star_id, &raw_text)
+                    };
+                    match res {
+                        Ok(doc) => {
+                            let json = serialize_star_doc_json(&doc);
+                            write_response(
+                                &mut stream,
+                                "200 OK",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                                "no-store",
+                            );
+                        }
+                        Err(err) => {
+                            let json = format!(r#"{{"error":"{}"}}"#, json_escape(&err));
+                            write_response(
+                                &mut stream,
+                                "400 Bad Request",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                                "no-store",
+                            );
+                        }
+                    }
+                }
+                _ => write_response(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"method not allowed"}"#,
+                    "no-store",
+                ),
+            }
+        }
+        ("POST", _) if path.starts_with("/api/v1/seed/") => {
+            let count_str = path.trim_start_matches("/api/v1/seed/");
+            let count = count_str.parse::<usize>().unwrap_or(10_000).min(50_000);
+            let res = {
+                let mut guard = global_engine()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.seed_bulk_stars(count)
+            };
+            match res {
+                Ok(t) => {
+                    let json = format!(
+                        r#"{{"status":"ok","stars":{},"synapses":{},"generation":{}}}"#,
+                        t.star_count, t.synapse_count, t.generation
+                    );
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                        "no-store",
+                    );
+                }
+                Err(err) => {
+                    let json = format!(r#"{{"error":"{}"}}"#, json_escape(&err));
+                    write_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                        "no-store",
+                    );
+                }
+            }
+        }
+        ("GET", _) | ("HEAD", _) => {
             let Some(rel) = sanitize_rel_path(path) else {
                 write_response(
                     &mut stream,
@@ -304,6 +556,15 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 }
             }
         }
+        _ => {
+            write_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                "application/json; charset=utf-8",
+                br#"{"error":"method not allowed"}"#,
+                "no-store",
+            );
+        }
     }
 }
 
@@ -322,19 +583,28 @@ fn main() {
         }
     }
 
-    // Eagerly initialize the 10,000-star flat buffer engine before accepting connections.
+    configure_db_path(cfg.db_path.clone());
     {
         let mut guard = global_engine()
-            .write()
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.star_count() != DEFAULT_STAR_COUNT {
-            *guard = CosmosEngine::generate_dummy_cosmos(DEFAULT_STAR_COUNT);
+        match CosmosEngine::open_with_db(&cfg.db_path) {
+            Ok(engine) => {
+                let t = engine.telemetry();
+                println!(
+                    "Enuma SQLite WAL+FTS5 initialized ({}): {} stars, {} synapses ({} us)",
+                    cfg.db_path.display(),
+                    t.star_count,
+                    t.synapse_count,
+                    t.last_tick_micros
+                );
+                *guard = engine;
+            }
+            Err(err) => {
+                eprintln!("Failed to open SQLite DB at {}: {err}", cfg.db_path.display());
+                std::process::exit(1);
+            }
         }
-        let t = guard.telemetry();
-        println!(
-            "Enuma core initialized: {} stars, {} synapses ({} us)",
-            t.star_count, t.synapse_count, t.last_tick_micros
-        );
     }
 
     let mut handles = Vec::with_capacity(cfg.addrs.len());

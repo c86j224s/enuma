@@ -35,8 +35,12 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 
   /// Initialize flutter_rust_bridge in mock mode.
   /// No libraries for FFI are loaded.
-  static void initMock({required RustLibApi api}) {
-    instance.initMockImpl(api: api);
+  static void initMock({
+    required RustLibApi api,
+  }) {
+    instance.initMockImpl(
+      api: api,
+    );
   }
 
   /// Dispose flutter_rust_bridge
@@ -66,29 +70,48 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2006673237;
+  int get rustContentHash => 1526662102;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
-        stem: 'enuma_core',
-        ioDirectory: '../rust/enuma_core/target/release/',
-        webPrefix: 'pkg/',
-        wasmBindgenName: 'wasm_bindgen',
-      );
+    stem: 'enuma_core',
+    ioDirectory: '../rust/enuma_core/target/release/',
+    webPrefix: 'pkg/',
+    wasmBindgenName: 'wasm_bindgen',
+  );
 }
 
 abstract class RustLibApi extends BaseApi {
+  StarDocumentDto crateApiCosmosApiCaptureStar({required String rawInput});
+
   List<ConstellationDto> crateApiCosmosApiGetConstellations();
 
   FlatBufferDescriptor crateApiCosmosApiGetEdgeBufferDescriptor();
 
+  FlatBufferDescriptor crateApiCosmosApiGetPulseEdgeBufferDescriptor();
+
   FlatBufferDescriptor crateApiCosmosApiGetStarBufferDescriptor();
+
+  StarDocumentDto? crateApiCosmosApiGetStarDocument(
+      {required PlatformInt64 starId});
+
+  List<StarLabelDto> crateApiCosmosApiGetStarLabels();
 
   Future<void> crateApiCosmosApiInitApp();
 
-  TelemetryDto crateApiCosmosApiInitCosmos({required int starCount});
+  TelemetryDto crateApiCosmosApiInitCosmos({String? dbPath});
+
+  Int64List crateApiCosmosApiSearchStars(
+      {required String query, required int limit});
+
+  TelemetryDto crateApiCosmosApiSeedBenchmarkStars({required int count});
+
+  StarDocumentDto? crateApiCosmosApiSelectStar({PlatformInt64? starId});
 
   TelemetryDto crateApiCosmosApiStepCosmosTick({required double phase});
+
+  StarDocumentDto crateApiCosmosApiUpdateStar(
+      {required PlatformInt64 starId, required String newRawBody});
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -100,44 +123,67 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
-  List<ConstellationDto> crateApiCosmosApiGetConstellations() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_list_constellation_dto,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiCosmosApiGetConstellationsConstMeta,
-        argValues: [],
-        apiImpl: this,
+  StarDocumentDto crateApiCosmosApiCaptureStar({required String rawInput}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(rawInput, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_star_document_dto,
+        decodeErrorData: sse_decode_String,
       ),
-    );
+      constMeta: kCrateApiCosmosApiCaptureStarConstMeta,
+      argValues: [rawInput],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiCaptureStarConstMeta =>
+      const TaskConstMeta(
+        debugName: "capture_star",
+        argNames: ["rawInput"],
+      );
+
+  @override
+  List<ConstellationDto> crateApiCosmosApiGetConstellations() {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_list_constellation_dto,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiCosmosApiGetConstellationsConstMeta,
+      argValues: [],
+      apiImpl: this,
+    ));
   }
 
   TaskConstMeta get kCrateApiCosmosApiGetConstellationsConstMeta =>
-      const TaskConstMeta(debugName: "get_constellations", argNames: []);
+      const TaskConstMeta(
+        debugName: "get_constellations",
+        argNames: [],
+      );
 
   @override
   FlatBufferDescriptor crateApiCosmosApiGetEdgeBufferDescriptor() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_flat_buffer_descriptor,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiCosmosApiGetEdgeBufferDescriptorConstMeta,
-        argValues: [],
-        apiImpl: this,
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_flat_buffer_descriptor,
+        decodeErrorData: null,
       ),
-    );
+      constMeta: kCrateApiCosmosApiGetEdgeBufferDescriptorConstMeta,
+      argValues: [],
+      apiImpl: this,
+    ));
   }
 
   TaskConstMeta get kCrateApiCosmosApiGetEdgeBufferDescriptorConstMeta =>
@@ -147,22 +193,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  FlatBufferDescriptor crateApiCosmosApiGetStarBufferDescriptor() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_flat_buffer_descriptor,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiCosmosApiGetStarBufferDescriptorConstMeta,
-        argValues: [],
-        apiImpl: this,
+  FlatBufferDescriptor crateApiCosmosApiGetPulseEdgeBufferDescriptor() {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_flat_buffer_descriptor,
+        decodeErrorData: null,
       ),
-    );
+      constMeta: kCrateApiCosmosApiGetPulseEdgeBufferDescriptorConstMeta,
+      argValues: [],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiGetPulseEdgeBufferDescriptorConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_pulse_edge_buffer_descriptor",
+        argNames: [],
+      );
+
+  @override
+  FlatBufferDescriptor crateApiCosmosApiGetStarBufferDescriptor() {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_flat_buffer_descriptor,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiCosmosApiGetStarBufferDescriptorConstMeta,
+      argValues: [],
+      apiImpl: this,
+    ));
   }
 
   TaskConstMeta get kCrateApiCosmosApiGetStarBufferDescriptorConstMeta =>
@@ -172,82 +239,261 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<void> crateApiCosmosApiInitApp() {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 4,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiCosmosApiInitAppConstMeta,
-        argValues: [],
-        apiImpl: this,
+  StarDocumentDto? crateApiCosmosApiGetStarDocument(
+      {required PlatformInt64 starId}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_i_64(starId, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_opt_box_autoadd_star_document_dto,
+        decodeErrorData: sse_decode_String,
       ),
-    );
+      constMeta: kCrateApiCosmosApiGetStarDocumentConstMeta,
+      argValues: [starId],
+      apiImpl: this,
+    ));
   }
 
-  TaskConstMeta get kCrateApiCosmosApiInitAppConstMeta =>
-      const TaskConstMeta(debugName: "init_app", argNames: []);
+  TaskConstMeta get kCrateApiCosmosApiGetStarDocumentConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_star_document",
+        argNames: ["starId"],
+      );
 
   @override
-  TelemetryDto crateApiCosmosApiInitCosmos({required int starCount}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_32(starCount, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_telemetry_dto,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiCosmosApiInitCosmosConstMeta,
-        argValues: [starCount],
-        apiImpl: this,
+  List<StarLabelDto> crateApiCosmosApiGetStarLabels() {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_list_star_label_dto,
+        decodeErrorData: null,
       ),
-    );
+      constMeta: kCrateApiCosmosApiGetStarLabelsConstMeta,
+      argValues: [],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiGetStarLabelsConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_star_labels",
+        argNames: [],
+      );
+
+  @override
+  Future<void> crateApiCosmosApiInitApp() {
+    return handler.executeNormal(NormalTask(
+      callFfi: (port_) {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        pdeCallFfi(generalizedFrbRustBinding, serializer,
+            funcId: 8, port: port_);
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_unit,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiCosmosApiInitAppConstMeta,
+      argValues: [],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiInitAppConstMeta => const TaskConstMeta(
+        debugName: "init_app",
+        argNames: [],
+      );
+
+  @override
+  TelemetryDto crateApiCosmosApiInitCosmos({String? dbPath}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_opt_String(dbPath, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_telemetry_dto,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiCosmosApiInitCosmosConstMeta,
+      argValues: [dbPath],
+      apiImpl: this,
+    ));
   }
 
   TaskConstMeta get kCrateApiCosmosApiInitCosmosConstMeta =>
-      const TaskConstMeta(debugName: "init_cosmos", argNames: ["starCount"]);
+      const TaskConstMeta(
+        debugName: "init_cosmos",
+        argNames: ["dbPath"],
+      );
+
+  @override
+  Int64List crateApiCosmosApiSearchStars(
+      {required String query, required int limit}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(query, serializer);
+        sse_encode_u_32(limit, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_list_prim_i_64_strict,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiCosmosApiSearchStarsConstMeta,
+      argValues: [query, limit],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiSearchStarsConstMeta =>
+      const TaskConstMeta(
+        debugName: "search_stars",
+        argNames: ["query", "limit"],
+      );
+
+  @override
+  TelemetryDto crateApiCosmosApiSeedBenchmarkStars({required int count}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_u_32(count, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_telemetry_dto,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiCosmosApiSeedBenchmarkStarsConstMeta,
+      argValues: [count],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiSeedBenchmarkStarsConstMeta =>
+      const TaskConstMeta(
+        debugName: "seed_benchmark_stars",
+        argNames: ["count"],
+      );
+
+  @override
+  StarDocumentDto? crateApiCosmosApiSelectStar({PlatformInt64? starId}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_opt_box_autoadd_i_64(starId, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_opt_box_autoadd_star_document_dto,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiCosmosApiSelectStarConstMeta,
+      argValues: [starId],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiSelectStarConstMeta =>
+      const TaskConstMeta(
+        debugName: "select_star",
+        argNames: ["starId"],
+      );
 
   @override
   TelemetryDto crateApiCosmosApiStepCosmosTick({required double phase}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_f_32(phase, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_telemetry_dto,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiCosmosApiStepCosmosTickConstMeta,
-        argValues: [phase],
-        apiImpl: this,
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_f_32(phase, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_telemetry_dto,
+        decodeErrorData: null,
       ),
-    );
+      constMeta: kCrateApiCosmosApiStepCosmosTickConstMeta,
+      argValues: [phase],
+      apiImpl: this,
+    ));
   }
 
   TaskConstMeta get kCrateApiCosmosApiStepCosmosTickConstMeta =>
-      const TaskConstMeta(debugName: "step_cosmos_tick", argNames: ["phase"]);
+      const TaskConstMeta(
+        debugName: "step_cosmos_tick",
+        argNames: ["phase"],
+      );
+
+  @override
+  StarDocumentDto crateApiCosmosApiUpdateStar(
+      {required PlatformInt64 starId, required String newRawBody}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_i_64(starId, serializer);
+        sse_encode_String(newRawBody, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_star_document_dto,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiCosmosApiUpdateStarConstMeta,
+      argValues: [starId, newRawBody],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiUpdateStarConstMeta =>
+      const TaskConstMeta(
+        debugName: "update_star",
+        argNames: ["starId", "newRawBody"],
+      );
 
   @protected
   String dco_decode_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as String;
+  }
+
+  @protected
+  bool dco_decode_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
+  }
+
+  @protected
+  PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_i_64(raw);
+  }
+
+  @protected
+  StarDocumentDto dco_decode_box_autoadd_star_document_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_star_document_dto(raw);
+  }
+
+  @protected
+  ConnectedStarDto dco_decode_connected_star_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return ConnectedStarDto(
+      starId: dco_decode_i_64(arr[0]),
+      title: dco_decode_String(arr[1]),
+      constellationName: dco_decode_String(arr[2]),
+      synapseKind: dco_decode_u_8(arr[3]),
+      weight: dco_decode_f_32(arr[4]),
+    );
   }
 
   @protected
@@ -285,9 +531,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeI64(raw);
+  }
+
+  @protected
+  List<String> dco_decode_list_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_String).toList();
+  }
+
+  @protected
+  List<ConnectedStarDto> dco_decode_list_connected_star_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_connected_star_dto).toList();
+  }
+
+  @protected
   List<ConstellationDto> dco_decode_list_constellation_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_constellation_dto).toList();
+  }
+
+  @protected
+  Int64List dco_decode_list_prim_i_64_strict(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeInt64List(raw);
   }
 
   @protected
@@ -297,16 +567,82 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  TelemetryDto dco_decode_telemetry_dto(dynamic raw) {
+  List<StarLabelDto> dco_decode_list_star_label_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_star_label_dto).toList();
+  }
+
+  @protected
+  String? dco_decode_opt_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_i_64(raw);
+  }
+
+  @protected
+  StarDocumentDto? dco_decode_opt_box_autoadd_star_document_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_star_document_dto(raw);
+  }
+
+  @protected
+  StarDocumentDto dco_decode_star_document_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    return StarDocumentDto(
+      id: dco_decode_i_64(arr[0]),
+      title: dco_decode_String(arr[1]),
+      body: dco_decode_String(arr[2]),
+      charCount: dco_decode_u_32(arr[3]),
+      isDocument: dco_decode_bool(arr[4]),
+      clusterId: dco_decode_u_32(arr[5]),
+      constellationName: dco_decode_String(arr[6]),
+      posX: dco_decode_f_32(arr[7]),
+      posY: dco_decode_f_32(arr[8]),
+      radius: dco_decode_f_32(arr[9]),
+      energy: dco_decode_f_32(arr[10]),
+      tags: dco_decode_list_String(arr[11]),
+      links: dco_decode_list_String(arr[12]),
+      connectedStars: dco_decode_list_connected_star_dto(arr[13]),
+      createdEpochMs: dco_decode_i_64(arr[14]),
+      updatedEpochMs: dco_decode_i_64(arr[15]),
+    );
+  }
+
+  @protected
+  StarLabelDto dco_decode_star_label_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
     if (arr.length != 4)
       throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return StarLabelDto(
+      id: dco_decode_i_64(arr[0]),
+      title: dco_decode_String(arr[1]),
+      isDocument: dco_decode_bool(arr[2]),
+      clusterId: dco_decode_u_32(arr[3]),
+    );
+  }
+
+  @protected
+  TelemetryDto dco_decode_telemetry_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return TelemetryDto(
       starCount: dco_decode_u_32(arr[0]),
       synapseCount: dco_decode_u_32(arr[1]),
-      generation: dco_decode_u_64(arr[2]),
-      lastTickMicros: dco_decode_u_32(arr[3]),
+      pulseSynapseCount: dco_decode_u_32(arr[2]),
+      generation: dco_decode_u_64(arr[3]),
+      lastTickMicros: dco_decode_u_32(arr[4]),
+      lastQueryMicros: dco_decode_u_32(arr[5]),
     );
   }
 
@@ -348,6 +684,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool sse_decode_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_i_64(deserializer));
+  }
+
+  @protected
+  StarDocumentDto sse_decode_box_autoadd_star_document_dto(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_star_document_dto(deserializer));
+  }
+
+  @protected
+  ConnectedStarDto sse_decode_connected_star_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_starId = sse_decode_i_64(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_constellationName = sse_decode_String(deserializer);
+    var var_synapseKind = sse_decode_u_8(deserializer);
+    var var_weight = sse_decode_f_32(deserializer);
+    return ConnectedStarDto(
+        starId: var_starId,
+        title: var_title,
+        constellationName: var_constellationName,
+        synapseKind: var_synapseKind,
+        weight: var_weight);
+  }
+
+  @protected
   ConstellationDto sse_decode_constellation_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_u_32(deserializer);
@@ -356,12 +727,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_centerY = sse_decode_f_32(deserializer);
     var var_starCount = sse_decode_u_32(deserializer);
     return ConstellationDto(
-      id: var_id,
-      name: var_name,
-      centerX: var_centerX,
-      centerY: var_centerY,
-      starCount: var_starCount,
-    );
+        id: var_id,
+        name: var_name,
+        centerX: var_centerX,
+        centerY: var_centerY,
+        starCount: var_starCount);
   }
 
   @protected
@@ -372,23 +742,51 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @protected
   FlatBufferDescriptor sse_decode_flat_buffer_descriptor(
-    SseDeserializer deserializer,
-  ) {
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_ptrAddr = sse_decode_usize(deserializer);
     var var_floatLen = sse_decode_usize(deserializer);
     var var_generation = sse_decode_u_64(deserializer);
     return FlatBufferDescriptor(
-      ptrAddr: var_ptrAddr,
-      floatLen: var_floatLen,
-      generation: var_generation,
-    );
+        ptrAddr: var_ptrAddr,
+        floatLen: var_floatLen,
+        generation: var_generation);
+  }
+
+  @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getPlatformInt64();
+  }
+
+  @protected
+  List<String> sse_decode_list_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <String>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_String(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<ConnectedStarDto> sse_decode_list_connected_star_dto(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ConnectedStarDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_connected_star_dto(deserializer));
+    }
+    return ans_;
   }
 
   @protected
   List<ConstellationDto> sse_decode_list_constellation_dto(
-    SseDeserializer deserializer,
-  ) {
+      SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     var len_ = sse_decode_i_32(deserializer);
@@ -400,6 +798,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var len_ = sse_decode_i_32(deserializer);
+    return deserializer.buffer.getInt64List(len_);
+  }
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
@@ -407,18 +812,120 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<StarLabelDto> sse_decode_list_star_label_dto(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <StarLabelDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_star_label_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_i_64(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  StarDocumentDto? sse_decode_opt_box_autoadd_star_document_dto(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_star_document_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  StarDocumentDto sse_decode_star_document_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_i_64(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_body = sse_decode_String(deserializer);
+    var var_charCount = sse_decode_u_32(deserializer);
+    var var_isDocument = sse_decode_bool(deserializer);
+    var var_clusterId = sse_decode_u_32(deserializer);
+    var var_constellationName = sse_decode_String(deserializer);
+    var var_posX = sse_decode_f_32(deserializer);
+    var var_posY = sse_decode_f_32(deserializer);
+    var var_radius = sse_decode_f_32(deserializer);
+    var var_energy = sse_decode_f_32(deserializer);
+    var var_tags = sse_decode_list_String(deserializer);
+    var var_links = sse_decode_list_String(deserializer);
+    var var_connectedStars = sse_decode_list_connected_star_dto(deserializer);
+    var var_createdEpochMs = sse_decode_i_64(deserializer);
+    var var_updatedEpochMs = sse_decode_i_64(deserializer);
+    return StarDocumentDto(
+        id: var_id,
+        title: var_title,
+        body: var_body,
+        charCount: var_charCount,
+        isDocument: var_isDocument,
+        clusterId: var_clusterId,
+        constellationName: var_constellationName,
+        posX: var_posX,
+        posY: var_posY,
+        radius: var_radius,
+        energy: var_energy,
+        tags: var_tags,
+        links: var_links,
+        connectedStars: var_connectedStars,
+        createdEpochMs: var_createdEpochMs,
+        updatedEpochMs: var_updatedEpochMs);
+  }
+
+  @protected
+  StarLabelDto sse_decode_star_label_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_i_64(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_isDocument = sse_decode_bool(deserializer);
+    var var_clusterId = sse_decode_u_32(deserializer);
+    return StarLabelDto(
+        id: var_id,
+        title: var_title,
+        isDocument: var_isDocument,
+        clusterId: var_clusterId);
+  }
+
+  @protected
   TelemetryDto sse_decode_telemetry_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_starCount = sse_decode_u_32(deserializer);
     var var_synapseCount = sse_decode_u_32(deserializer);
+    var var_pulseSynapseCount = sse_decode_u_32(deserializer);
     var var_generation = sse_decode_u_64(deserializer);
     var var_lastTickMicros = sse_decode_u_32(deserializer);
+    var var_lastQueryMicros = sse_decode_u_32(deserializer);
     return TelemetryDto(
-      starCount: var_starCount,
-      synapseCount: var_synapseCount,
-      generation: var_generation,
-      lastTickMicros: var_lastTickMicros,
-    );
+        starCount: var_starCount,
+        synapseCount: var_synapseCount,
+        pulseSynapseCount: var_pulseSynapseCount,
+        generation: var_generation,
+        lastTickMicros: var_lastTickMicros,
+        lastQueryMicros: var_lastQueryMicros);
   }
 
   @protected
@@ -457,22 +964,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  bool sse_decode_bool(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return deserializer.buffer.getUint8() != 0;
-  }
-
-  @protected
   void sse_encode_String(String self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_prim_u_8_strict(utf8.encoder.convert(self), serializer);
   }
 
   @protected
+  void sse_encode_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint8(self ? 1 : 0);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_i_64(
+      PlatformInt64 self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_star_document_dto(
+      StarDocumentDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_star_document_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_connected_star_dto(
+      ConnectedStarDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.starId, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.constellationName, serializer);
+    sse_encode_u_8(self.synapseKind, serializer);
+    sse_encode_f_32(self.weight, serializer);
+  }
+
+  @protected
   void sse_encode_constellation_dto(
-    ConstellationDto self,
-    SseSerializer serializer,
-  ) {
+      ConstellationDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self.id, serializer);
     sse_encode_String(self.name, serializer);
@@ -489,9 +1019,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @protected
   void sse_encode_flat_buffer_descriptor(
-    FlatBufferDescriptor self,
-    SseSerializer serializer,
-  ) {
+      FlatBufferDescriptor self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_usize(self.ptrAddr, serializer);
     sse_encode_usize(self.floatLen, serializer);
@@ -499,10 +1027,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putPlatformInt64(self);
+  }
+
+  @protected
+  void sse_encode_list_String(List<String> self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_String(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_connected_star_dto(
+      List<ConnectedStarDto> self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_connected_star_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_constellation_dto(
-    List<ConstellationDto> self,
-    SseSerializer serializer,
-  ) {
+      List<ConstellationDto> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
@@ -511,13 +1062,92 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_prim_i_64_strict(
+      Int64List self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    serializer.buffer.putInt64List(self);
+  }
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
-    Uint8List self,
-    SseSerializer serializer,
-  ) {
+      Uint8List self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     serializer.buffer.putUint8List(self);
+  }
+
+  @protected
+  void sse_encode_list_star_label_dto(
+      List<StarLabelDto> self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_star_label_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_64(
+      PlatformInt64? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_i_64(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_star_document_dto(
+      StarDocumentDto? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_star_document_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_star_document_dto(
+      StarDocumentDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.id, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.body, serializer);
+    sse_encode_u_32(self.charCount, serializer);
+    sse_encode_bool(self.isDocument, serializer);
+    sse_encode_u_32(self.clusterId, serializer);
+    sse_encode_String(self.constellationName, serializer);
+    sse_encode_f_32(self.posX, serializer);
+    sse_encode_f_32(self.posY, serializer);
+    sse_encode_f_32(self.radius, serializer);
+    sse_encode_f_32(self.energy, serializer);
+    sse_encode_list_String(self.tags, serializer);
+    sse_encode_list_String(self.links, serializer);
+    sse_encode_list_connected_star_dto(self.connectedStars, serializer);
+    sse_encode_i_64(self.createdEpochMs, serializer);
+    sse_encode_i_64(self.updatedEpochMs, serializer);
+  }
+
+  @protected
+  void sse_encode_star_label_dto(StarLabelDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.id, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_bool(self.isDocument, serializer);
+    sse_encode_u_32(self.clusterId, serializer);
   }
 
   @protected
@@ -525,8 +1155,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self.starCount, serializer);
     sse_encode_u_32(self.synapseCount, serializer);
+    sse_encode_u_32(self.pulseSynapseCount, serializer);
     sse_encode_u_64(self.generation, serializer);
     sse_encode_u_32(self.lastTickMicros, serializer);
+    sse_encode_u_32(self.lastQueryMicros, serializer);
   }
 
   @protected
@@ -562,11 +1194,5 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putInt32(self);
-  }
-
-  @protected
-  void sse_encode_bool(bool self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    serializer.buffer.putUint8(self ? 1 : 0);
   }
 }

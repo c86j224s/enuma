@@ -6,27 +6,86 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `map_connected`, `map_doc`, `map_telemetry`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
-/// Initializes or resets the cosmos engine with `star_count` stars (`0` uses default 10,000).
-TelemetryDto initCosmos({required int starCount}) =>
-    RustLib.instance.api.crateApiCosmosApiInitCosmos(starCount: starCount);
+/// Initializes the SQLite WAL + FTS5 cosmos engine (`db_path = None` uses default user data path).
+TelemetryDto initCosmos({String? dbPath}) =>
+    RustLib.instance.api.crateApiCosmosApiInitCosmos(dbPath: dbPath);
 
-/// Returns zero-copy raw memory address and float count for the contiguous Star buffer (`stride = 5`).
 FlatBufferDescriptor getStarBufferDescriptor() =>
     RustLib.instance.api.crateApiCosmosApiGetStarBufferDescriptor();
 
-/// Returns zero-copy raw memory address and float count for the contiguous Synapse buffer (`stride = 4`).
 FlatBufferDescriptor getEdgeBufferDescriptor() =>
     RustLib.instance.api.crateApiCosmosApiGetEdgeBufferDescriptor();
 
-/// Advances one engine tick in-place without reallocating flat buffers.
+FlatBufferDescriptor getPulseEdgeBufferDescriptor() =>
+    RustLib.instance.api.crateApiCosmosApiGetPulseEdgeBufferDescriptor();
+
 TelemetryDto stepCosmosTick({required double phase}) =>
     RustLib.instance.api.crateApiCosmosApiStepCosmosTick(phase: phase);
 
-/// Returns constellation metadata (queried on topology change, not per frame).
 List<ConstellationDto> getConstellations() =>
     RustLib.instance.api.crateApiCosmosApiGetConstellations();
+
+List<StarLabelDto> getStarLabels() =>
+    RustLib.instance.api.crateApiCosmosApiGetStarLabels();
+
+StarDocumentDto captureStar({required String rawInput}) =>
+    RustLib.instance.api.crateApiCosmosApiCaptureStar(rawInput: rawInput);
+
+StarDocumentDto updateStar(
+        {required PlatformInt64 starId, required String newRawBody}) =>
+    RustLib.instance.api
+        .crateApiCosmosApiUpdateStar(starId: starId, newRawBody: newRawBody);
+
+StarDocumentDto? selectStar({PlatformInt64? starId}) =>
+    RustLib.instance.api.crateApiCosmosApiSelectStar(starId: starId);
+
+StarDocumentDto? getStarDocument({required PlatformInt64 starId}) =>
+    RustLib.instance.api.crateApiCosmosApiGetStarDocument(starId: starId);
+
+Int64List searchStars({required String query, required int limit}) =>
+    RustLib.instance.api
+        .crateApiCosmosApiSearchStars(query: query, limit: limit);
+
+TelemetryDto seedBenchmarkStars({required int count}) =>
+    RustLib.instance.api.crateApiCosmosApiSeedBenchmarkStars(count: count);
+
+class ConnectedStarDto {
+  final PlatformInt64 starId;
+  final String title;
+  final String constellationName;
+  final int synapseKind;
+  final double weight;
+
+  const ConnectedStarDto({
+    required this.starId,
+    required this.title,
+    required this.constellationName,
+    required this.synapseKind,
+    required this.weight,
+  });
+
+  @override
+  int get hashCode =>
+      starId.hashCode ^
+      title.hashCode ^
+      constellationName.hashCode ^
+      synapseKind.hashCode ^
+      weight.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConnectedStarDto &&
+          runtimeType == other.runtimeType &&
+          starId == other.starId &&
+          title == other.title &&
+          constellationName == other.constellationName &&
+          synapseKind == other.synapseKind &&
+          weight == other.weight;
+}
 
 class ConstellationDto {
   final int id;
@@ -88,25 +147,138 @@ class FlatBufferDescriptor {
           generation == other.generation;
 }
 
+class StarDocumentDto {
+  final PlatformInt64 id;
+  final String title;
+  final String body;
+  final int charCount;
+  final bool isDocument;
+  final int clusterId;
+  final String constellationName;
+  final double posX;
+  final double posY;
+  final double radius;
+  final double energy;
+  final List<String> tags;
+  final List<String> links;
+  final List<ConnectedStarDto> connectedStars;
+  final PlatformInt64 createdEpochMs;
+  final PlatformInt64 updatedEpochMs;
+
+  const StarDocumentDto({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.charCount,
+    required this.isDocument,
+    required this.clusterId,
+    required this.constellationName,
+    required this.posX,
+    required this.posY,
+    required this.radius,
+    required this.energy,
+    required this.tags,
+    required this.links,
+    required this.connectedStars,
+    required this.createdEpochMs,
+    required this.updatedEpochMs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      title.hashCode ^
+      body.hashCode ^
+      charCount.hashCode ^
+      isDocument.hashCode ^
+      clusterId.hashCode ^
+      constellationName.hashCode ^
+      posX.hashCode ^
+      posY.hashCode ^
+      radius.hashCode ^
+      energy.hashCode ^
+      tags.hashCode ^
+      links.hashCode ^
+      connectedStars.hashCode ^
+      createdEpochMs.hashCode ^
+      updatedEpochMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StarDocumentDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          body == other.body &&
+          charCount == other.charCount &&
+          isDocument == other.isDocument &&
+          clusterId == other.clusterId &&
+          constellationName == other.constellationName &&
+          posX == other.posX &&
+          posY == other.posY &&
+          radius == other.radius &&
+          energy == other.energy &&
+          tags == other.tags &&
+          links == other.links &&
+          connectedStars == other.connectedStars &&
+          createdEpochMs == other.createdEpochMs &&
+          updatedEpochMs == other.updatedEpochMs;
+}
+
+class StarLabelDto {
+  final PlatformInt64 id;
+  final String title;
+  final bool isDocument;
+  final int clusterId;
+
+  const StarLabelDto({
+    required this.id,
+    required this.title,
+    required this.isDocument,
+    required this.clusterId,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ title.hashCode ^ isDocument.hashCode ^ clusterId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StarLabelDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          isDocument == other.isDocument &&
+          clusterId == other.clusterId;
+}
+
 class TelemetryDto {
   final int starCount;
   final int synapseCount;
+  final int pulseSynapseCount;
   final BigInt generation;
   final int lastTickMicros;
+  final int lastQueryMicros;
 
   const TelemetryDto({
     required this.starCount,
     required this.synapseCount,
+    required this.pulseSynapseCount,
     required this.generation,
     required this.lastTickMicros,
+    required this.lastQueryMicros,
   });
 
   @override
   int get hashCode =>
       starCount.hashCode ^
       synapseCount.hashCode ^
+      pulseSynapseCount.hashCode ^
       generation.hashCode ^
-      lastTickMicros.hashCode;
+      lastTickMicros.hashCode ^
+      lastQueryMicros.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -115,6 +287,8 @@ class TelemetryDto {
           runtimeType == other.runtimeType &&
           starCount == other.starCount &&
           synapseCount == other.synapseCount &&
+          pulseSynapseCount == other.pulseSynapseCount &&
           generation == other.generation &&
-          lastTickMicros == other.lastTickMicros;
+          lastTickMicros == other.lastTickMicros &&
+          lastQueryMicros == other.lastQueryMicros;
 }

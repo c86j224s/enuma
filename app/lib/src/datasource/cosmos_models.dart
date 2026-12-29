@@ -7,8 +7,8 @@ const int kStarStride = 5;
 /// Edge buffer stride: `[x1, y1, x2, y2]` (4 floats).
 const int kEdgeStride = 4;
 
-/// Binary wire header length in bytes (8-byte aligned).
-const int kWireHeaderBytes = 32;
+/// Binary wire v2 header length in bytes (40 bytes, 8-byte aligned).
+const int kWireHeaderBytes = 40;
 
 class ConstellationItem {
   final int id;
@@ -26,131 +26,462 @@ class ConstellationItem {
   });
 }
 
+class StarLabelItem {
+  final int id;
+  final String title;
+  final bool isDocument;
+  final int clusterId;
+
+  const StarLabelItem({
+    required this.id,
+    required this.title,
+    required this.isDocument,
+    required this.clusterId,
+  });
+}
+
+class ConnectedStarItem {
+  final int starId;
+  final String title;
+  final String constellationName;
+  final int synapseKind;
+  final double weight;
+
+  const ConnectedStarItem({
+    required this.starId,
+    required this.title,
+    required this.constellationName,
+    required this.synapseKind,
+    required this.weight,
+  });
+
+  String get kindLabel {
+    switch (synapseKind) {
+      case 0:
+        return 'LINK';
+      case 1:
+        return 'TAG';
+      default:
+        return 'CLUSTER';
+    }
+  }
+}
+
+class StarDocumentModel {
+  final int id;
+  final String title;
+  final String body;
+  final int charCount;
+  final bool isDocument;
+  final int clusterId;
+  final String constellationName;
+  final double posX;
+  final double posY;
+  final double radius;
+  final double energy;
+  final List<String> tags;
+  final List<String> links;
+  final List<ConnectedStarItem> connectedStars;
+  final int createdEpochMs;
+  final int updatedEpochMs;
+
+  const StarDocumentModel({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.charCount,
+    required this.isDocument,
+    required this.clusterId,
+    required this.constellationName,
+    required this.posX,
+    required this.posY,
+    required this.radius,
+    required this.energy,
+    required this.tags,
+    required this.links,
+    required this.connectedStars,
+    required this.createdEpochMs,
+    required this.updatedEpochMs,
+  });
+
+  factory StarDocumentModel.fromJson(Map<String, dynamic> map) {
+    final List<dynamic> rawTags =
+        (map['tags'] as List<dynamic>?) ?? const <dynamic>[];
+    final List<dynamic> rawLinks =
+        (map['links'] as List<dynamic>?) ?? const <dynamic>[];
+    final List<dynamic> rawConn =
+        (map['connected_stars'] as List<dynamic>?) ?? const <dynamic>[];
+
+    return StarDocumentModel(
+      id: (map['id'] as num).toInt(),
+      title: map['title'] as String,
+      body: map['body'] as String,
+      charCount: (map['char_count'] as num).toInt(),
+      isDocument: map['is_document'] as bool,
+      clusterId: (map['cluster_id'] as num).toInt(),
+      constellationName: map['constellation_name'] as String,
+      posX: (map['pos_x'] as num).toDouble(),
+      posY: (map['pos_y'] as num).toDouble(),
+      radius: (map['radius'] as num).toDouble(),
+      energy: (map['energy'] as num).toDouble(),
+      tags: rawTags.map((dynamic e) => e.toString()).toList(growable: false),
+      links: rawLinks.map((dynamic e) => e.toString()).toList(growable: false),
+      connectedStars: rawConn
+          .map((dynamic item) {
+            final Map<String, dynamic> c = item as Map<String, dynamic>;
+            return ConnectedStarItem(
+              starId: (c['star_id'] as num).toInt(),
+              title: c['title'] as String,
+              constellationName: c['constellation_name'] as String,
+              synapseKind: (c['synapse_kind'] as num).toInt(),
+              weight: (c['weight'] as num).toDouble(),
+            );
+          })
+          .toList(growable: false),
+      createdEpochMs: (map['created_epoch_ms'] as num).toInt(),
+      updatedEpochMs: (map['updated_epoch_ms'] as num).toInt(),
+    );
+  }
+}
+
 class CosmosFrameView {
   final Float32List starBuffer;
   final Float32List edgeBuffer;
+  final Float32List pulseEdgeBuffer;
   final int starCount;
   final int synapseCount;
   final int generation;
   final double lastTickMs;
+  final double lastQueryMs;
   final List<ConstellationItem> constellations;
+  final List<StarLabelItem> starLabels;
+  final int? focusedStarId;
   final bool isZeroCopyNative;
 
   const CosmosFrameView({
     required this.starBuffer,
     required this.edgeBuffer,
+    required this.pulseEdgeBuffer,
     required this.starCount,
     required this.synapseCount,
     required this.generation,
     required this.lastTickMs,
+    required this.lastQueryMs,
     required this.constellations,
+    required this.starLabels,
+    this.focusedStarId,
     required this.isZeroCopyNative,
   });
 }
 
 abstract interface class CosmosDataSource {
-  Future<CosmosFrameView> initialize({int starCount = 10000});
+  Future<CosmosFrameView> initialize();
   CosmosFrameView stepTick(double phase);
+  Future<(CosmosFrameView, StarDocumentModel)> captureStar(String rawInput);
+  Future<(CosmosFrameView, StarDocumentModel)> updateStar(
+    int starId,
+    String newRawBody,
+  );
+  Future<(CosmosFrameView, StarDocumentModel?)> selectStar(int? starId);
+  Future<CosmosFrameView> seedBenchmarkStars(int count);
 }
 
-/// Deterministic fallback flat-buffer generator used in headless widget tests
-/// or standalone offline web previews when native FFI / HTTP server isn't mounted.
-CosmosFrameView buildFallbackFlatCosmos(int starCount) {
-  const List<String> names = <String>[
-    '아키텍처',
-    '그래픽스 · 셰이더',
-    '러스트 · FFI',
-    '일기 · 사유',
-    '시스템 설계',
-    '알고리즘',
-    '제품 · UX',
-    '독서 · 인사이트',
-    '물리 시뮬레이션',
-    '데이터베이스',
-    '네트워크 · 테일넷',
-    '아이디어 파편',
-  ];
+/// In-memory fallback cosmos store used in headless `flutter test` environments.
+class InMemoryFallbackStore {
+  final List<StarDocumentModel> _docs = <StarDocumentModel>[];
+  final List<ConstellationItem> _clusters = <ConstellationItem>[];
+  final List<(int, int)> _edges = <(int, int)>[];
+  int? _focusedId;
+  int _generation = 1;
 
-  final int count = math.max(1, starCount);
-  final Float32List stars = Float32List(count * kStarStride);
-  final List<double> cx = List<double>.filled(names.length, 0);
-  final List<double> cy = List<double>.filled(names.length, 0);
-  final List<int> counts = List<int>.filled(names.length, 0);
-
-  for (int i = 0; i < names.length; i++) {
-    final double arm = (i % 3).toDouble();
-    final double rank = (i ~/ 3).toDouble();
-    final double angle = arm * (math.pi * 2.0 / 3.0) + rank * 0.62;
-    final double radial = 360.0 + rank * 440.0;
-    cx[i] = math.cos(angle) * radial;
-    cy[i] = math.sin(angle) * radial * 0.78;
+  InMemoryFallbackStore({int initialCount = 12}) {
+    if (initialCount >= 100) {
+      _seedBulk(initialCount);
+    } else {
+      capture('러스트 FFI 제로카피 검토 [[아키텍처]] #메모');
+      capture('# 에누마 멀티라인 문서 가이드 [[일기 · 사유]] #가이드\n- Shift+Enter로 확장\n- 별을 탭해 문서를 열람·수정');
+      capture('GLSL 스타 아틀라스 렌더링 [[그래픽스 · 셰이더]] #셰이더');
+      _focusedId = null;
+    }
   }
 
-  int seed = 0x20261229;
-  double nextUnit() {
-    seed = (seed * 1664525 + 1013904223) & 0x7FFFFFFF;
-    return seed / 0x7FFFFFFF;
-  }
-
-  final List<int> prevInCluster = List<int>.filled(names.length, -1);
-  final List<double> edgeBuilder = <double>[];
-
-  for (int i = 0; i < count; i++) {
-    final int cluster = (i * 7) % names.length;
-    counts[cluster]++;
-    final double g1 = (nextUnit() + nextUnit() + nextUnit() - 1.5) * 210.0;
-    final double g2 = (nextUnit() + nextUnit() + nextUnit() - 1.5) * 155.0;
-    final double x = cx[cluster] + g1;
-    final double y = cy[cluster] + g2;
-    final double roll = nextUnit();
-    final double radius = roll > 0.96
-        ? 4.4 + nextUnit() * 1.4
-        : (roll > 0.85 ? 2.8 + nextUnit() : 1.2 + nextUnit() * 1.1);
-    final double energy = 0.36 + nextUnit() * 0.64;
-
-    final int base = i * kStarStride;
-    stars[base] = x;
-    stars[base + 1] = y;
-    stars[base + 2] = radius;
-    stars[base + 3] = cluster.toDouble();
-    stars[base + 4] = energy;
-
-    final int prev = prevInCluster[cluster];
-    if (prev >= 0) {
-      final int pOff = prev * kStarStride;
-      final double dx = stars[pOff] - x;
-      final double dy = stars[pOff + 1] - y;
-      if (dx * dx + dy * dy < 240.0 * 240.0) {
-        edgeBuilder
-          ..add(stars[pOff])
-          ..add(stars[pOff + 1])
-          ..add(x)
-          ..add(y);
+  void _seedBulk(int count) {
+    const List<String> names = <String>[
+      '아키텍처',
+      '그래픽스 · 셰이더',
+      '러스트 · FFI',
+      '일기 · 사유',
+    ];
+    for (int i = 0; i < names.length; i++) {
+      final double angle = i * (math.pi * 0.5);
+      _clusters.add(
+        ConstellationItem(
+          id: i,
+          name: names[i],
+          centerX: math.cos(angle) * 420.0,
+          centerY: math.sin(angle) * 340.0,
+          starCount: 0,
+        ),
+      );
+    }
+    for (int i = 0; i < count; i++) {
+      final int cid = i % names.length;
+      final ConstellationItem c = _clusters[cid];
+      final double a = i * 2.39996;
+      final double d = 30.0 + math.sqrt(i) * 12.0;
+      final int id = i + 1;
+      final bool isDoc = i % 6 == 0;
+      _docs.add(
+        StarDocumentModel(
+          id: id,
+          title: '노트 #$id',
+          body: isDoc ? '# 노트 #$id\n- 상세 본문' : '노트 #$id',
+          charCount: 18,
+          isDocument: isDoc,
+          clusterId: cid,
+          constellationName: c.name,
+          posX: c.centerX + math.cos(a) * d,
+          posY: c.centerY + math.sin(a) * d,
+          radius: isDoc ? 3.2 : 1.7,
+          energy: 0.75,
+          tags: const <String>['메모'],
+          links: <String>[c.name],
+          connectedStars: const <ConnectedStarItem>[],
+          createdEpochMs: 1767000000000,
+          updatedEpochMs: 1767000000000,
+        ),
+      );
+      if (i >= names.length) {
+        _edges.add((id - names.length, id));
       }
     }
-    prevInCluster[cluster] = i;
   }
 
-  final Float32List edges = Float32List.fromList(edgeBuilder);
-  final List<ConstellationItem> constellations = <ConstellationItem>[
-    for (int i = 0; i < names.length; i++)
-      ConstellationItem(
-        id: i,
-        name: names[i],
-        centerX: cx[i],
-        centerY: cy[i],
-        starCount: counts[i],
-      ),
-  ];
+  static (String title, List<String> links, List<String> tags, bool isDoc)
+      parseSimple(String raw) {
+    final String body = raw.trim();
+    final List<String> links = <String>[];
+    final RegExp linkRe = RegExp(r'\[\[([^\[\]\n]+)\]\]');
+    for (final RegExpMatch m in linkRe.allMatches(body)) {
+      final String t = m.group(1)!.trim();
+      if (t.isNotEmpty && !links.contains(t)) {
+        links.add(t);
+      }
+    }
+    final List<String> tags = <String>[];
+    final RegExp tagRe = RegExp(r'(?:^|\s)#([^\s#\[\]]+)');
+    for (final RegExpMatch m in tagRe.allMatches(body)) {
+      final String t = m.group(1)!.trim();
+      if (t.isNotEmpty && !tags.contains(t)) {
+        tags.add(t);
+      }
+    }
+    String first = body.split('\n').first.trim();
+    if (first.startsWith('# ')) {
+      first = first.substring(2).trim();
+    }
+    first = first.replaceAll(linkRe, '').replaceAll(tagRe, '').trim();
+    if (first.isEmpty) {
+      first = links.isNotEmpty ? links.first : body.split('\n').first.trim();
+    }
+    final bool isDoc = body.contains('\n') || body.length > 85;
+    return (first, links, tags, isDoc);
+  }
 
-  return CosmosFrameView(
-    starBuffer: stars,
-    edgeBuffer: edges,
-    starCount: count,
-    synapseCount: edges.length ~/ kEdgeStride,
-    generation: 1,
-    lastTickMs: 0.05,
-    constellations: constellations,
-    isZeroCopyNative: false,
-  );
+  StarDocumentModel capture(String raw) {
+    final (String title, List<String> links, List<String> tags, bool isDoc) =
+        parseSimple(raw);
+    final String cname = links.isNotEmpty ? links.first : '일기 · 사유';
+    int cid = _clusters.indexWhere((ConstellationItem c) => c.name == cname);
+    if (cid < 0) {
+      cid = _clusters.length;
+      final double angle = cid * 2.1;
+      final double dist = cid == 0 ? 0.0 : 380.0;
+      _clusters.add(
+        ConstellationItem(
+          id: cid,
+          name: cname,
+          centerX: math.cos(angle) * dist,
+          centerY: math.sin(angle) * dist * 0.8,
+          starCount: 0,
+        ),
+      );
+    }
+    final ConstellationItem cluster = _clusters[cid];
+    final int id = _docs.length + 1;
+    final double theta = id * 2.39996;
+    final double r = 42.0 + math.sqrt(id) * 35.0;
+    final double px = cluster.centerX + math.cos(theta) * r;
+    final double py = cluster.centerY + math.sin(theta) * r;
+
+    final List<ConnectedStarItem> connected = <ConnectedStarItem>[];
+    for (final StarDocumentModel prev in _docs.reversed) {
+      if (prev.clusterId == cid ||
+          prev.tags.any((String t) => tags.contains(t))) {
+        _edges.add((prev.id, id));
+        connected.add(
+          ConnectedStarItem(
+            starId: prev.id,
+            title: prev.title,
+            constellationName: prev.constellationName,
+            synapseKind: 0,
+            weight: 0.9,
+          ),
+        );
+        if (connected.length >= 3) {
+          break;
+        }
+      }
+    }
+
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    final StarDocumentModel doc = StarDocumentModel(
+      id: id,
+      title: title,
+      body: raw.trim(),
+      charCount: raw.trim().length,
+      isDocument: isDoc,
+      clusterId: cid,
+      constellationName: cname,
+      posX: px,
+      posY: py,
+      radius: isDoc ? 3.5 : 1.9,
+      energy: 1.7,
+      tags: tags,
+      links: links,
+      connectedStars: connected,
+      createdEpochMs: now,
+      updatedEpochMs: now,
+    );
+    _docs.add(doc);
+    _focusedId = id;
+    _generation++;
+    return doc;
+  }
+
+  StarDocumentModel update(int starId, String newBody) {
+    final int idx = _docs.indexWhere((StarDocumentModel d) => d.id == starId);
+    if (idx < 0) {
+      return capture(newBody);
+    }
+    final StarDocumentModel old = _docs[idx];
+    final (String title, List<String> links, List<String> tags, bool isDoc) =
+        parseSimple(newBody);
+    final StarDocumentModel updated = StarDocumentModel(
+      id: old.id,
+      title: title,
+      body: newBody.trim(),
+      charCount: newBody.trim().length,
+      isDocument: isDoc,
+      clusterId: old.clusterId,
+      constellationName: old.constellationName,
+      posX: old.posX,
+      posY: old.posY,
+      radius: isDoc ? 3.6 : 1.9,
+      energy: 1.5,
+      tags: tags,
+      links: links,
+      connectedStars: old.connectedStars,
+      createdEpochMs: old.createdEpochMs,
+      updatedEpochMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _docs[idx] = updated;
+    _focusedId = starId;
+    _generation++;
+    return updated;
+  }
+
+  StarDocumentModel? select(int? starId) {
+    _focusedId = starId;
+    _generation++;
+    if (starId == null) {
+      return null;
+    }
+    for (final StarDocumentModel d in _docs) {
+      if (d.id == starId) {
+        return d;
+      }
+    }
+    return null;
+  }
+
+  CosmosFrameView buildFrame() {
+    final Float32List starBuf = Float32List(_docs.length * kStarStride);
+    final Map<int, int> idToIdx = <int, int>{};
+    final List<StarLabelItem> labels = <StarLabelItem>[];
+    final Map<int, int> counts = <int, int>{};
+
+    for (int i = 0; i < _docs.length; i++) {
+      final StarDocumentModel d = _docs[i];
+      idToIdx[d.id] = i;
+      counts[d.clusterId] = (counts[d.clusterId] ?? 0) + 1;
+      final int base = i * kStarStride;
+      starBuf[base] = d.posX;
+      starBuf[base + 1] = d.posY;
+      starBuf[base + 2] = d.radius;
+      starBuf[base + 3] = d.clusterId.toDouble();
+      starBuf[base + 4] = d.id == _focusedId ? 1.75 : 0.82;
+      labels.add(
+        StarLabelItem(
+          id: d.id,
+          title: d.title,
+          isDocument: d.isDocument,
+          clusterId: d.clusterId,
+        ),
+      );
+    }
+
+    final List<double> edgeFloats = <double>[];
+    final List<double> pulseFloats = <double>[];
+    for (final (int a, int b) in _edges) {
+      final int? ia = idToIdx[a];
+      final int? ib = idToIdx[b];
+      if (ia == null || ib == null) {
+        continue;
+      }
+      final double ax = starBuf[ia * kStarStride];
+      final double ay = starBuf[ia * kStarStride + 1];
+      final double bx = starBuf[ib * kStarStride];
+      final double by = starBuf[ib * kStarStride + 1];
+      edgeFloats
+        ..add(ax)
+        ..add(ay)
+        ..add(bx)
+        ..add(by);
+      if (a == _focusedId || b == _focusedId) {
+        pulseFloats
+          ..add(ax)
+          ..add(ay)
+          ..add(bx)
+          ..add(by);
+      }
+    }
+
+    final List<ConstellationItem> clusters = _clusters
+        .map(
+          (ConstellationItem c) => ConstellationItem(
+            id: c.id,
+            name: c.name,
+            centerX: c.centerX,
+            centerY: c.centerY,
+            starCount: counts[c.id] ?? 0,
+          ),
+        )
+        .toList(growable: false);
+
+    return CosmosFrameView(
+      starBuffer: starBuf,
+      edgeBuffer: Float32List.fromList(edgeFloats),
+      pulseEdgeBuffer: Float32List.fromList(pulseFloats),
+      starCount: _docs.length,
+      synapseCount: edgeFloats.length ~/ kEdgeStride,
+      generation: _generation,
+      lastTickMs: 0.04,
+      lastQueryMs: 0.12,
+      constellations: clusters,
+      starLabels: labels,
+      focusedStarId: _focusedId,
+      isZeroCopyNative: false,
+    );
+  }
 }

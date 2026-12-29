@@ -1,34 +1,84 @@
 import 'dart:ffi' as ffi;
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../rust/api/cosmos_api.dart' as rust_api;
 import '../rust/frb_generated.dart';
 import 'cosmos_models.dart';
 
-/// Native Desktop/Mobile Zero-Copy FFI data source backed by `enuma_core` (`flutter_rust_bridge` v2).
+/// Native Desktop/Mobile Zero-Copy FFI data source backed by `enuma_core` (`flutter_rust_bridge` v2 + SQLite WAL/FTS5).
 class NativeFfiCosmosDataSource implements CosmosDataSource {
   static bool _frbInitialized = false;
 
   CosmosFrameView? _cachedFrame;
+  int _cachedGeneration = -1;
+  int? _focusedStarId;
+
   int _cachedStarPtr = 0;
   int _cachedStarLen = 0;
+  Float32List _starView = Float32List(0);
+
   int _cachedEdgePtr = 0;
   int _cachedEdgeLen = 0;
-  Float32List? _starView;
-  Float32List? _edgeView;
+  Float32List _edgeView = Float32List(0);
+
+  int _cachedPulsePtr = 0;
+  int _cachedPulseLen = 0;
+  Float32List _pulseView = Float32List(0);
+
   List<ConstellationItem> _constellations = const <ConstellationItem>[];
-  bool _usingFallback = false;
+  List<StarLabelItem> _starLabels = const <StarLabelItem>[];
+
+  InMemoryFallbackStore? _fallbackStore;
 
   @override
-  Future<CosmosFrameView> initialize({int starCount = 10000}) async {
+  Future<CosmosFrameView> initialize() async {
     try {
       if (!_frbInitialized) {
         await RustLib.init();
         _frbInitialized = true;
       }
-      final rust_api.TelemetryDto telemetry =
-          rust_api.initCosmos(starCount: starCount);
+      final rust_api.TelemetryDto telemetry = rust_api.initCosmos();
+      _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
+      return _cachedFrame!;
+    } catch (_) {
+      _fallbackStore = InMemoryFallbackStore();
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return _cachedFrame!;
+    }
+  }
+
+  Float32List _bindFloatView(
+    rust_api.FlatBufferDescriptor desc, {
+    required int prevPtr,
+    required int prevLen,
+    required Float32List prevView,
+    required void Function(int ptr, int len, Float32List view) save,
+  }) {
+    final int len = desc.floatLen.toInt();
+    if (len <= 0) {
+      final Float32List empty = Float32List(0);
+      save(0, 0, empty);
+      return empty;
+    }
+    final int ptr = desc.ptrAddr.toInt();
+    if (ptr == prevPtr && len == prevLen && prevView.length == len) {
+      return prevView;
+    }
+    final Float32List next =
+        ffi.Pointer<ffi.Float>.fromAddress(ptr).asTypedList(len);
+    save(ptr, len, next);
+    return next;
+  }
+
+  CosmosFrameView _syncNativeViews(
+    rust_api.TelemetryDto telemetry, {
+    bool forceMetadata = false,
+  }) {
+    final int gen = telemetry.generation.toInt();
+    final bool topologyChanged = forceMetadata || gen != _cachedGeneration;
+
+    if (topologyChanged) {
+      _cachedGeneration = gen;
       _constellations = rust_api
           .getConstellations()
           .map(
@@ -42,71 +92,173 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
           )
           .toList(growable: false);
 
-      _cachedFrame = _refreshZeroCopyViews(telemetry);
-      return _cachedFrame!;
-    } catch (_) {
-      // Headless `flutter test` on host VM without bundled dylib falls back cleanly.
-      _usingFallback = true;
-      _cachedFrame = buildFallbackFlatCosmos(starCount);
-      return _cachedFrame!;
-    }
-  }
-
-  CosmosFrameView _refreshZeroCopyViews(rust_api.TelemetryDto telemetry) {
-    final rust_api.FlatBufferDescriptor starDesc =
-        rust_api.getStarBufferDescriptor();
-    final rust_api.FlatBufferDescriptor edgeDesc =
-        rust_api.getEdgeBufferDescriptor();
-
-    final int starPtr = starDesc.ptrAddr.toInt();
-    final int starLen = starDesc.floatLen.toInt();
-    if (_starView == null ||
-        starPtr != _cachedStarPtr ||
-        starLen != _cachedStarLen) {
-      _cachedStarPtr = starPtr;
-      _cachedStarLen = starLen;
-      _starView = ffi.Pointer<ffi.Float>.fromAddress(starPtr).asTypedList(starLen);
+      _starLabels = rust_api
+          .getStarLabels()
+          .map(
+            (rust_api.StarLabelDto s) => StarLabelItem(
+              id: s.id,
+              title: s.title,
+              isDocument: s.isDocument,
+              clusterId: s.clusterId,
+            ),
+          )
+          .toList(growable: false);
     }
 
-    final int edgePtr = edgeDesc.ptrAddr.toInt();
-    final int edgeLen = edgeDesc.floatLen.toInt();
-    if (_edgeView == null ||
-        edgePtr != _cachedEdgePtr ||
-        edgeLen != _cachedEdgeLen) {
-      _cachedEdgePtr = edgePtr;
-      _cachedEdgeLen = edgeLen;
-      _edgeView = ffi.Pointer<ffi.Float>.fromAddress(edgePtr).asTypedList(edgeLen);
-    }
+    final Float32List stars = _bindFloatView(
+      rust_api.getStarBufferDescriptor(),
+      prevPtr: _cachedStarPtr,
+      prevLen: _cachedStarLen,
+      prevView: _starView,
+      save: (int ptr, int len, Float32List v) {
+        _cachedStarPtr = ptr;
+        _cachedStarLen = len;
+        _starView = v;
+      },
+    );
+
+    final Float32List edges = _bindFloatView(
+      rust_api.getEdgeBufferDescriptor(),
+      prevPtr: _cachedEdgePtr,
+      prevLen: _cachedEdgeLen,
+      prevView: _edgeView,
+      save: (int ptr, int len, Float32List v) {
+        _cachedEdgePtr = ptr;
+        _cachedEdgeLen = len;
+        _edgeView = v;
+      },
+    );
+
+    final Float32List pulseEdges = _bindFloatView(
+      rust_api.getPulseEdgeBufferDescriptor(),
+      prevPtr: _cachedPulsePtr,
+      prevLen: _cachedPulseLen,
+      prevView: _pulseView,
+      save: (int ptr, int len, Float32List v) {
+        _cachedPulsePtr = ptr;
+        _cachedPulseLen = len;
+        _pulseView = v;
+      },
+    );
 
     return CosmosFrameView(
-      starBuffer: _starView!,
-      edgeBuffer: _edgeView!,
+      starBuffer: stars,
+      edgeBuffer: edges,
+      pulseEdgeBuffer: pulseEdges,
       starCount: telemetry.starCount,
       synapseCount: telemetry.synapseCount,
-      generation: telemetry.generation.toInt(),
+      generation: gen,
       lastTickMs: telemetry.lastTickMicros / 1000.0,
+      lastQueryMs: telemetry.lastQueryMicros / 1000.0,
       constellations: _constellations,
+      starLabels: _starLabels,
+      focusedStarId: _focusedStarId,
       isZeroCopyNative: true,
+    );
+  }
+
+  static StarDocumentModel _mapRustDoc(rust_api.StarDocumentDto d) {
+    return StarDocumentModel(
+      id: d.id,
+      title: d.title,
+      body: d.body,
+      charCount: d.charCount,
+      isDocument: d.isDocument,
+      clusterId: d.clusterId,
+      constellationName: d.constellationName,
+      posX: d.posX,
+      posY: d.posY,
+      radius: d.radius,
+      energy: d.energy,
+      tags: d.tags,
+      links: d.links,
+      connectedStars: d.connectedStars
+          .map(
+            (rust_api.ConnectedStarDto c) => ConnectedStarItem(
+              starId: c.starId,
+              title: c.title,
+              constellationName: c.constellationName,
+              synapseKind: c.synapseKind,
+              weight: c.weight,
+            ),
+          )
+          .toList(growable: false),
+      createdEpochMs: d.createdEpochMs,
+      updatedEpochMs: d.updatedEpochMs,
     );
   }
 
   @override
   CosmosFrameView stepTick(double phase) {
-    if (_usingFallback) {
-      final CosmosFrameView fallback =
-          _cachedFrame ?? buildFallbackFlatCosmos(10000);
-      for (int i = 0; i < fallback.starCount; i += 16) {
-        final int idx = i * kStarStride + 4;
-        final double delta = math.sin(i * 0.13 + phase) * 0.015;
-        fallback.starBuffer[idx] =
-            (fallback.starBuffer[idx] + delta).clamp(0.2, 1.35);
-      }
-      return fallback;
+    if (_fallbackStore != null) {
+      return _cachedFrame ?? _fallbackStore!.buildFrame();
     }
-
     final rust_api.TelemetryDto telemetry =
         rust_api.stepCosmosTick(phase: phase);
-    _cachedFrame = _refreshZeroCopyViews(telemetry);
+    _cachedFrame = _syncNativeViews(telemetry);
+    return _cachedFrame!;
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel)> captureStar(String rawInput) async {
+    if (_fallbackStore != null) {
+      final StarDocumentModel doc = _fallbackStore!.capture(rawInput);
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return (_cachedFrame!, doc);
+    }
+    final rust_api.StarDocumentDto dto =
+        rust_api.captureStar(rawInput: rawInput);
+    final StarDocumentModel doc = _mapRustDoc(dto);
+    _focusedStarId = doc.id;
+    final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
+    _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
+    return (_cachedFrame!, doc);
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel)> updateStar(
+    int starId,
+    String newRawBody,
+  ) async {
+    if (_fallbackStore != null) {
+      final StarDocumentModel doc = _fallbackStore!.update(starId, newRawBody);
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return (_cachedFrame!, doc);
+    }
+    final rust_api.StarDocumentDto dto =
+        rust_api.updateStar(starId: starId, newRawBody: newRawBody);
+    final StarDocumentModel doc = _mapRustDoc(dto);
+    _focusedStarId = doc.id;
+    final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
+    _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
+    return (_cachedFrame!, doc);
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel?)> selectStar(int? starId) async {
+    if (_fallbackStore != null) {
+      final StarDocumentModel? doc = _fallbackStore!.select(starId);
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return (_cachedFrame!, doc);
+    }
+    _focusedStarId = starId;
+    final rust_api.StarDocumentDto? dto = rust_api.selectStar(starId: starId);
+    final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
+    _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
+    return (_cachedFrame!, dto == null ? null : _mapRustDoc(dto));
+  }
+
+  @override
+  Future<CosmosFrameView> seedBenchmarkStars(int count) async {
+    if (_fallbackStore != null) {
+      _fallbackStore = InMemoryFallbackStore(initialCount: count);
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return _cachedFrame!;
+    }
+    _focusedStarId = null;
+    final rust_api.TelemetryDto telemetry =
+        rust_api.seedBenchmarkStars(count: count);
+    _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
     return _cachedFrame!;
   }
 }

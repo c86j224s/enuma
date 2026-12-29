@@ -1,4 +1,6 @@
-use crate::cosmos::{global_engine, CosmosEngine, DEFAULT_STAR_COUNT};
+use crate::cosmos::{configure_db_path, global_engine, CosmosEngine, EngineTelemetry};
+use crate::db::{ConnectedStarSummary, StarDocumentRecord};
+use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct ConstellationDto {
@@ -7,6 +9,43 @@ pub struct ConstellationDto {
     pub center_x: f32,
     pub center_y: f32,
     pub star_count: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct StarLabelDto {
+    pub id: i64,
+    pub title: String,
+    pub is_document: bool,
+    pub cluster_id: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConnectedStarDto {
+    pub star_id: i64,
+    pub title: String,
+    pub constellation_name: String,
+    pub synapse_kind: u8,
+    pub weight: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct StarDocumentDto {
+    pub id: i64,
+    pub title: String,
+    pub body: String,
+    pub char_count: u32,
+    pub is_document: bool,
+    pub cluster_id: u32,
+    pub constellation_name: String,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub radius: f32,
+    pub energy: f32,
+    pub tags: Vec<String>,
+    pub links: Vec<String>,
+    pub connected_stars: Vec<ConnectedStarDto>,
+    pub created_epoch_ms: i64,
+    pub updated_epoch_ms: i64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -20,8 +59,52 @@ pub struct FlatBufferDescriptor {
 pub struct TelemetryDto {
     pub star_count: u32,
     pub synapse_count: u32,
+    pub pulse_synapse_count: u32,
     pub generation: u64,
     pub last_tick_micros: u32,
+    pub last_query_micros: u32,
+}
+
+fn map_telemetry(t: EngineTelemetry) -> TelemetryDto {
+    TelemetryDto {
+        star_count: t.star_count,
+        synapse_count: t.synapse_count,
+        pulse_synapse_count: t.pulse_synapse_count,
+        generation: t.generation,
+        last_tick_micros: t.last_tick_micros,
+        last_query_micros: t.last_query_micros,
+    }
+}
+
+fn map_connected(c: ConnectedStarSummary) -> ConnectedStarDto {
+    ConnectedStarDto {
+        star_id: c.star_id,
+        title: c.title,
+        constellation_name: c.constellation_name,
+        synapse_kind: c.synapse_kind,
+        weight: c.weight,
+    }
+}
+
+fn map_doc(d: StarDocumentRecord) -> StarDocumentDto {
+    StarDocumentDto {
+        id: d.id,
+        title: d.title,
+        body: d.body,
+        char_count: d.char_count,
+        is_document: d.is_document,
+        cluster_id: d.cluster_id,
+        constellation_name: d.constellation_name,
+        pos_x: d.pos_x,
+        pos_y: d.pos_y,
+        radius: d.radius,
+        energy: d.energy,
+        tags: d.tags,
+        links: d.links,
+        connected_stars: d.connected_stars.into_iter().map(map_connected).collect(),
+        created_epoch_ms: d.created_epoch_ms,
+        updated_epoch_ms: d.updated_epoch_ms,
+    }
 }
 
 #[flutter_rust_bridge::frb(init)]
@@ -29,34 +112,31 @@ pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
 }
 
-/// Initializes or resets the cosmos engine with `star_count` stars (`0` uses default 10,000).
+/// Initializes the SQLite WAL + FTS5 cosmos engine (`db_path = None` uses default user data path).
 #[flutter_rust_bridge::frb(sync)]
-pub fn init_cosmos(star_count: u32) -> TelemetryDto {
-    let target = if star_count == 0 {
-        DEFAULT_STAR_COUNT
-    } else {
-        star_count as usize
-    };
-    let mut guard = global_engine()
-        .write()
+pub fn init_cosmos(db_path: Option<String>) -> Result<TelemetryDto, String> {
+    if let Some(ref raw_path) = db_path {
+        let trimmed = raw_path.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            configure_db_path(p.clone());
+            let mut guard = global_engine()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = CosmosEngine::open_with_db(&p)?;
+            return Ok(map_telemetry(guard.telemetry()));
+        }
+    }
+    let guard = global_engine()
+        .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if guard.star_count() != target {
-        *guard = CosmosEngine::generate_dummy_cosmos(target);
-    }
-    let t = guard.telemetry();
-    TelemetryDto {
-        star_count: t.star_count,
-        synapse_count: t.synapse_count,
-        generation: t.generation,
-        last_tick_micros: t.last_tick_micros,
-    }
+    Ok(map_telemetry(guard.telemetry()))
 }
 
-/// Returns zero-copy raw memory address and float count for the contiguous Star buffer (`stride = 5`).
 #[flutter_rust_bridge::frb(sync)]
 pub fn get_star_buffer_descriptor() -> FlatBufferDescriptor {
     let guard = global_engine()
-        .read()
+        .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let info = guard.star_raw_info();
     FlatBufferDescriptor {
@@ -66,11 +146,10 @@ pub fn get_star_buffer_descriptor() -> FlatBufferDescriptor {
     }
 }
 
-/// Returns zero-copy raw memory address and float count for the contiguous Synapse buffer (`stride = 4`).
 #[flutter_rust_bridge::frb(sync)]
 pub fn get_edge_buffer_descriptor() -> FlatBufferDescriptor {
     let guard = global_engine()
-        .read()
+        .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let info = guard.edge_raw_info();
     FlatBufferDescriptor {
@@ -80,27 +159,32 @@ pub fn get_edge_buffer_descriptor() -> FlatBufferDescriptor {
     }
 }
 
-/// Advances one engine tick in-place without reallocating flat buffers.
 #[flutter_rust_bridge::frb(sync)]
-pub fn step_cosmos_tick(phase: f32) -> TelemetryDto {
-    let mut guard = global_engine()
-        .write()
+pub fn get_pulse_edge_buffer_descriptor() -> FlatBufferDescriptor {
+    let guard = global_engine()
+        .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _ = guard.step_snapshot_tick(phase);
-    let t = guard.telemetry();
-    TelemetryDto {
-        star_count: t.star_count,
-        synapse_count: t.synapse_count,
-        generation: t.generation,
-        last_tick_micros: t.last_tick_micros,
+    let info = guard.pulse_edge_raw_info();
+    FlatBufferDescriptor {
+        ptr_addr: info.ptr_addr,
+        float_len: info.float_len,
+        generation: info.generation,
     }
 }
 
-/// Returns constellation metadata (queried on topology change, not per frame).
+#[flutter_rust_bridge::frb(sync)]
+pub fn step_cosmos_tick(phase: f32) -> TelemetryDto {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = guard.step_snapshot_tick(phase);
+    map_telemetry(guard.telemetry())
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn get_constellations() -> Vec<ConstellationDto> {
     let guard = global_engine()
-        .read()
+        .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard
         .constellations()
@@ -113,4 +197,69 @@ pub fn get_constellations() -> Vec<ConstellationDto> {
             star_count: c.star_count,
         })
         .collect()
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_star_labels() -> Vec<StarLabelDto> {
+    let guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .star_labels()
+        .iter()
+        .map(|s| StarLabelDto {
+            id: s.id,
+            title: s.title.clone(),
+            is_document: s.is_document,
+            cluster_id: s.cluster_id,
+        })
+        .collect()
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn capture_star(raw_input: String) -> Result<StarDocumentDto, String> {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.capture_star(&raw_input).map(map_doc)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn update_star(star_id: i64, new_raw_body: String) -> Result<StarDocumentDto, String> {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.update_star(star_id, &new_raw_body).map(map_doc)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn select_star(star_id: Option<i64>) -> Result<Option<StarDocumentDto>, String> {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.select_star(star_id).map(|opt| opt.map(map_doc))
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn get_star_document(star_id: i64) -> Result<Option<StarDocumentDto>, String> {
+    let guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get_star_document(star_id).map(|opt| opt.map(map_doc))
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn search_stars(query: String, limit: u32) -> Result<Vec<i64>, String> {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.search_stars(&query, limit.max(1) as usize)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn seed_benchmark_stars(count: u32) -> Result<TelemetryDto, String> {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.seed_bulk_stars(count as usize).map(map_telemetry)
 }

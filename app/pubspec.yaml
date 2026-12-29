@@ -1,7 +1,7 @@
 name: enuma_app
 description: "Enuma — When thoughts ignite into constellations."
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -23,3 +23,10 @@ flutter:
   shaders:
     - shaders/deep_space.frag
     - shaders/star_atlas.frag
+  fonts:
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono-Regular.ttf
+    - family: IBMPlexSansKR
+      fonts:
+        - asset: assets/fonts/IBMPlexSansKR-Regular.ttf

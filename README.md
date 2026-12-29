@@ -7,9 +7,9 @@
 ---
 
 ## 디렉터리 구조
-- `rust/enuma_core/` — Rust 코어 엔진 (`Float32` Zero-Copy Flat Buffer `[x, y, radius, cluster_id, energy]`, Synapse 버퍼 `[x1, y1, x2, y2]`, FRB v2 바인딩)
-- `rust/enuma_server/` — Flutter Web 번들 및 IEEE-754 바이너리 Flat Buffer 서빙용 경량 HTTP 서버
-- `app/` — Flutter 클라이언트 (`CosmosCustomPainter` 단일 패스 `Canvas.drawRawAtlas` + `Canvas.drawRawPoints` + 커스텀 GLSL Fragment Shader)
+- `rust/enuma_core/` — Rust 코어 엔진 (SQLite WAL + FTS5 `< 1ms` 전문 검색, `[[성단]]` · `#태그` 인라인/멀티라인 문서 파서, `Float32` Zero-Copy Flat Buffer, FRB v2 바인딩)
+- `rust/enuma_server/` — Flutter Web 번들, IEEE-754 바이너리 Flat Buffer(`/api/v1/frame.bin`) 및 노트/문서 영속화 API 서빙용 경량 HTTP 서버
+- `app/` — Flutter 클라이언트 (`CosmosCustomPainter` 단일 패스 `Canvas.drawRawAtlas` + `Canvas.drawRawPoints` + GLSL 셰이더, 1줄↔멀티라인 자동 확장 Quick Capture 바, Star 문서 시트, 로컬 내장 `JetBrainsMono` + `IBMPlexSansKR` 폰트)
 - `scripts/` — `gen_bridge.sh` (FRB v2 코드젠), `verify_all.sh` (4대 결정론적 검증 게이트), `deploy-launchd.sh` (macOS `launchd` + Tailscale Serve HTTPS 배포)
 
 ---
