@@ -42,6 +42,11 @@ class CosmosRenderScratch {
   final Map<String, TextPainter> _constellationLabels = <String, TextPainter>{};
   final Map<String, TextPainter> _starLabels = <String, TextPainter>{};
 
+  void clearLabelCaches() {
+    _constellationLabels.clear();
+    _starLabels.clear();
+  }
+
   static int _xorshift32(int state) {
     int x = state & 0xFFFFFFFF;
     if (x == 0) {

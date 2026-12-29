@@ -14,6 +14,8 @@
 
 ---
 
+빌드와 배포 전 [macOS 운영 규칙](docs/macos-service-policy.md)에서 현재 지원하는 명령과 테일넷 설정을 확인하세요.
+
 ## 빠른 시작 (다른 머신에서 클론 후 바로 실행)
 
 필수 도구: **Rust (`rustup` stable)**, **Flutter (`3.24+`)**
@@ -45,8 +47,11 @@ make deploy-logs          # 최근 stdout / stderr 로그 확인
 make deploy-stop          # LaunchAgent 중지 (HTTPS serve 해제, 데이터 유지)
 ```
 
-### 4. Naru 포트 레지스트리 연동
-프로덕션(`8797`)과 개발(`8798`) 포트를 [Naru](https://github.com/c86j224s/naru)(`~/.naru/registry.sqlite3`)에 등록해 충돌 없이 관리합니다.
+### 4. Naru 포트 레지스트리 연동 (선택)
+
+기본 빌드와 실행에는 Naru가 필요하지 않습니다. 아래 등록·조회 명령은 로컬에 Naru CLI가 있을 때만 사용합니다.
+
+프로덕션(`8797`)과 개발(`8798`) 포트를 Naru(`~/.naru/registry.sqlite3`)에 등록해 충돌 없이 관리합니다.
 ```bash
 make naru-register        # enuma prod(8797) / dev(8798) 등록 및 점유 상태 출력
 make naru-status          # Naru에 등록된 enuma 포트 점유 상태 조회

@@ -71,7 +71,7 @@ bridge:
 	./scripts/gen_bridge.sh
 
 web:
-	cd app && flutter pub get && flutter build web
+	cd app && flutter pub get && flutter build web --pwa-strategy=none
 
 server:
 	PATH="$(CARGO_PATH)" cargo build --release -p enuma_server
@@ -111,7 +111,11 @@ deploy: build
 		./scripts/deploy-launchd.sh deploy
 
 deploy-tailnet:
-	$(MAKE) deploy TAILNET=1 TAILNET_SERVE=$(TAILNET_HTTPS)
+	@if [ "$(TAILNET_HTTPS)" = "1" ] || [ "$(TAILNET_HTTPS)" = "true" ]; then \
+		$(MAKE) deploy TAILNET=0 TAILNET_SERVE=1; \
+	else \
+		$(MAKE) deploy TAILNET=1 TAILNET_SERVE=0; \
+	fi
 
 deploy-tailnet-https: deploy-tailnet
 

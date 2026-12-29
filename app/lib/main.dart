@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -91,18 +92,51 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
     _ticker = createTicker(_onTick)..start();
   }
 
-  double _overviewZoomForCount(int count) => count > 500 ? 0.34 : 0.68;
+  static Future<void>? _fontsPreloadFuture;
+
+  static Future<void> _ensureBundledFontsLoaded() {
+    return _fontsPreloadFuture ??= () async {
+      try {
+        final FontLoader monoLoader = FontLoader(EnumaTokens.monoFont)
+          ..addFont(rootBundle.load('assets/fonts/JetBrainsMono-Regular.ttf'));
+        final FontLoader krLoader = FontLoader(EnumaTokens.koreanFont)
+          ..addFont(rootBundle.load('assets/fonts/IBMPlexSansKR-Regular.ttf'));
+        await Future.wait<void>(<Future<void>>[
+          monoLoader.load(),
+          krLoader.load(),
+        ]);
+      } catch (_) {
+        // Headless unit test environments without binary asset bundle ignore safely.
+      }
+    }();
+  }
+
+  double _overviewZoomForCount(int count, {bool isMobile = false}) {
+    if (count > 500) {
+      return isMobile ? 0.26 : 0.34;
+    }
+    return isMobile ? 0.50 : 0.68;
+  }
 
   Future<void> _bootCosmos() async {
+    final Future<void> fontFuture = _ensureBundledFontsLoaded();
     final Future<CosmosFrameView> frameFuture = _dataSource.initialize();
     final Future<CosmosShaderAssets> shaderFuture = CosmosShaderAssets.load();
 
+    await fontFuture;
     final CosmosFrameView initialFrame = await frameFuture;
     final CosmosShaderAssets loadedShaders = await shaderFuture;
     if (!mounted) {
       return;
     }
-    final double fitZoom = _overviewZoomForCount(initialFrame.starCount);
+    _scratch.clearLabelCaches();
+    final ui.FlutterView view =
+        WidgetsBinding.instance.platformDispatcher.views.first;
+    final double logicalWidth = view.physicalSize.width / view.devicePixelRatio;
+    final double fitZoom = _overviewZoomForCount(
+      initialFrame.starCount,
+      isMobile: logicalWidth < 700.0,
+    );
     setState(() {
       _frame = initialFrame;
       _shaders = loadedShaders;
@@ -181,7 +215,11 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
   }
 
   void _triggerZoomReset() {
-    final double overview = _overviewZoomForCount(_frame?.starCount ?? 12);
+    final bool isMobile = MediaQuery.sizeOf(context).width < 700.0;
+    final double overview = _overviewZoomForCount(
+      _frame?.starCount ?? 12,
+      isMobile: isMobile,
+    );
     setState(() {
       _targetPan = Offset.zero;
       _targetZoom = overview;

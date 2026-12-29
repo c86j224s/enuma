@@ -48,7 +48,10 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
     final int version = header.getUint32(4, Endian.little);
     final int starCount = header.getUint32(8, Endian.little);
     final int edgeCount = header.getUint32(12, Endian.little);
-    final int generation = header.getUint64(16, Endian.little);
+    // dart2js does not support ByteData.getUint64; combine two 32-bit words safely.
+    final int genLo = header.getUint32(16, Endian.little);
+    final int genHi = header.getUint32(20, Endian.little);
+    final int generation = (genHi * 0x100000000) + genLo;
     final int tickMicros = header.getUint32(24, Endian.little);
     final int queryMicros =
         version >= 2 ? header.getUint32(28, Endian.little) : 0;
