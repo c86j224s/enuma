@@ -1,0 +1,11 @@
+[package]
+name = "enuma_server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "enuma-server"
+path = "src/main.rs"
+
+[dependencies]
+enuma_core = { path = "../enuma_core" }

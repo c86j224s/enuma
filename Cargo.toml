@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "rust/enuma_core",
+    "rust/enuma_server",
+]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

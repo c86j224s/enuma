@@ -1,0 +1,28 @@
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Rust
+/target/
+**/target/
+
+# Runtime / Local Data
+/data/
+*.db
+*.db-shm
+*.db-wal
+/rust/enuma_server/bin/
+
+# Flutter build artifacts
+app/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/ios/Pods/
+app/macos/Pods/
+app/ios/.symlinks/
+app/macos/Flutter/ephemeral/
+app/windows/flutter/ephemeral/
+app/linux/flutter/ephemeral/

@@ -1,0 +1,22 @@
+PODS:
+  - enuma_core (0.0.1):
+    - FlutterMacOS
+  - FlutterMacOS (1.0.0)
+
+DEPENDENCIES:
+  - enuma_core (from `Flutter/ephemeral/.symlinks/plugins/enuma_core/macos`)
+  - FlutterMacOS (from `Flutter/ephemeral`)
+
+EXTERNAL SOURCES:
+  enuma_core:
+    :path: Flutter/ephemeral/.symlinks/plugins/enuma_core/macos
+  FlutterMacOS:
+    :path: Flutter/ephemeral
+
+SPEC CHECKSUMS:
+  enuma_core: 84ebc727b4e29fccf8b0080469707a417b568970
+  FlutterMacOS: d0db08ddef1a9af05a5ec4b724367152bb0500b1
+
+PODFILE CHECKSUM: 72a145d68bd940d5270f2b51d39e5183b43f0d31
+
+COCOAPODS: 1.17.0

@@ -1,0 +1,25 @@
+name: enuma_app
+description: "Enuma — When thoughts ignite into constellations."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  enuma_core:
+    path: rust_builder
+  flutter_rust_bridge: 2.13.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - shaders/deep_space.frag
+    - shaders/star_atlas.frag
