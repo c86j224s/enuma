@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 class CosmosShaderAssets {
@@ -9,7 +10,10 @@ class CosmosShaderAssets {
     required this.deepSpaceProgram,
   });
 
-  static const int atlasSize = 256;
+  /// 8x8 = 64 3D inclination tiles (`128x128` each -> `1024x1024` atlas).
+  static const int gridCount = 8;
+  static const int totalTiles = 64;
+  static const int atlasSize = 1024;
   static const double tileSize = 128.0;
 
   static Future<CosmosShaderAssets> load() async {
@@ -31,14 +35,14 @@ class CosmosShaderAssets {
       final ui.PictureRecorder recorder = ui.PictureRecorder();
       final ui.Canvas canvas = ui.Canvas(recorder);
       canvas.drawRect(
-        const ui.Rect.fromLTWH(0, 0, 256, 256),
+        ui.Rect.fromLTWH(0, 0, atlasSize.toDouble(), atlasSize.toDouble()),
         ui.Paint()..shader = shader,
       );
       final ui.Picture picture = recorder.endRecording();
       atlas = await picture.toImage(atlasSize, atlasSize);
       picture.dispose();
     } catch (_) {
-      atlas = await _bakeFallbackAtlas();
+      atlas = await _bakeFallback3dSphereRingAtlas();
     }
 
     return CosmosShaderAssets(
@@ -47,41 +51,84 @@ class CosmosShaderAssets {
     );
   }
 
-  static Future<ui.Image> _bakeFallbackAtlas() async {
+  /// CPU fallback 64-tile 3D Sphere + Occluded Ring baker (for headless tests or non-shader devices).
+  static Future<ui.Image> _bakeFallback3dSphereRingAtlas() async {
     final ui.PictureRecorder recorder = ui.PictureRecorder();
     final ui.Canvas canvas = ui.Canvas(recorder);
 
-    for (int ty = 0; ty < 2; ty++) {
-      for (int tx = 0; tx < 2; tx++) {
-        final ui.Offset center = ui.Offset(
-          tx * tileSize + tileSize * 0.5,
-          ty * tileSize + tileSize * 0.5,
-        );
-        final ui.Paint glowPaint = ui.Paint()
-          ..shader = ui.Gradient.radial(
-            center,
-            tileSize * 0.46,
-            const <ui.Color>[
-              ui.Color(0xFFFFFFFF),
-              ui.Color(0x66FFFFFF),
-              ui.Color(0x00FFFFFF),
-            ],
-            const <double>[0.0, 0.25, 1.0],
-          );
-        canvas.drawCircle(center, tileSize * 0.46, glowPaint);
+    const double half = tileSize * 0.5;
+    const double sphereR = half * 0.34;
+    const double ringR = half * 0.70;
 
-        if (tx == 1 && ty == 0) {
-          // Document star subtle orbital halo ring
-          canvas.drawCircle(
-            center,
-            tileSize * 0.24,
-            ui.Paint()
-              ..style = ui.PaintingStyle.stroke
-              ..strokeWidth = 2.0
-              ..color = const ui.Color(0x66FFFFFF),
-          );
+    for (int id = 0; id < totalTiles; id++) {
+      final int tx = id % gridCount;
+      final int ty = id ~/ gridCount;
+      final double cx = tx * tileSize + half;
+      final double cy = ty * tileSize + half;
+      final double nz = (id / 63.0) * 2.0 - 1.0;
+
+      // 1. Back half of ring (pi..2pi)
+      final ui.Path backPath = ui.Path();
+      for (int k = 0; k <= 20; k++) {
+        final double th = math.pi + (k / 20.0) * math.pi;
+        final double px = cx + ringR * math.cos(th);
+        final double py = cy - nz * ringR * math.sin(th);
+        if (k == 0) {
+          backPath.moveTo(px, py);
+        } else {
+          backPath.lineTo(px, py);
         }
       }
+      canvas.drawPath(
+        backPath,
+        ui.Paint()
+          ..style = ui.PaintingStyle.stroke
+          ..strokeWidth = 2.6
+          ..color = const ui.Color(0x99FFFFFF),
+      );
+
+      // 2. Solid 3D Sphere occluding back ring
+      canvas.drawCircle(
+        ui.Offset(cx, cy),
+        sphereR,
+        ui.Paint()
+          ..blendMode = ui.BlendMode.clear,
+      );
+      canvas.drawCircle(
+        ui.Offset(cx, cy),
+        sphereR,
+        ui.Paint()
+          ..shader = ui.Gradient.radial(
+            ui.Offset(cx, cy),
+            sphereR,
+            const <ui.Color>[
+              ui.Color(0xF0FFFFFF),
+              ui.Color(0xC8FFFFFF),
+              ui.Color(0xFFFFFFFF),
+            ],
+            const <double>[0.0, 0.78, 1.0],
+          ),
+      );
+
+      // 3. Front half of ring (0..pi) passing across sphere
+      final ui.Path frontPath = ui.Path();
+      for (int k = 0; k <= 20; k++) {
+        final double th = (k / 20.0) * math.pi;
+        final double px = cx + ringR * math.cos(th);
+        final double py = cy - nz * ringR * math.sin(th);
+        if (k == 0) {
+          frontPath.moveTo(px, py);
+        } else {
+          frontPath.lineTo(px, py);
+        }
+      }
+      canvas.drawPath(
+        frontPath,
+        ui.Paint()
+          ..style = ui.PaintingStyle.stroke
+          ..strokeWidth = 3.0
+          ..color = const ui.Color(0xFFFFFFFF),
+      );
     }
 
     final ui.Picture picture = recorder.endRecording();

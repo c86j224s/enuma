@@ -70,7 +70,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1526662102;
+  int get rustContentHash => -2083653552;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -82,7 +82,8 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
-  StarDocumentDto crateApiCosmosApiCaptureStar({required String rawInput});
+  StarDocumentDto crateApiCosmosApiCaptureStar(
+      {required String rawInput, int? colorRgb});
 
   List<ConstellationDto> crateApiCosmosApiGetConstellations();
 
@@ -108,6 +109,9 @@ abstract class RustLibApi extends BaseApi {
 
   StarDocumentDto? crateApiCosmosApiSelectStar({PlatformInt64? starId});
 
+  StarDocumentDto crateApiCosmosApiSetStarColor(
+      {required PlatformInt64 starId, int? colorRgb});
+
   TelemetryDto crateApiCosmosApiStepCosmosTick({required double phase});
 
   StarDocumentDto crateApiCosmosApiUpdateStar(
@@ -123,11 +127,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
-  StarDocumentDto crateApiCosmosApiCaptureStar({required String rawInput}) {
+  StarDocumentDto crateApiCosmosApiCaptureStar(
+      {required String rawInput, int? colorRgb}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(rawInput, serializer);
+        sse_encode_opt_box_autoadd_u_32(colorRgb, serializer);
         return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
       },
       codec: SseCodec(
@@ -135,7 +141,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_String,
       ),
       constMeta: kCrateApiCosmosApiCaptureStarConstMeta,
-      argValues: [rawInput],
+      argValues: [rawInput, colorRgb],
       apiImpl: this,
     ));
   }
@@ -143,7 +149,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiCosmosApiCaptureStarConstMeta =>
       const TaskConstMeta(
         debugName: "capture_star",
-        argNames: ["rawInput"],
+        argNames: ["rawInput", "colorRgb"],
       );
 
   @override
@@ -408,12 +414,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  StarDocumentDto crateApiCosmosApiSetStarColor(
+      {required PlatformInt64 starId, int? colorRgb}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_i_64(starId, serializer);
+        sse_encode_opt_box_autoadd_u_32(colorRgb, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_star_document_dto,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiCosmosApiSetStarColorConstMeta,
+      argValues: [starId, colorRgb],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiSetStarColorConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_star_color",
+        argNames: ["starId", "colorRgb"],
+      );
+
+  @override
   TelemetryDto crateApiCosmosApiStepCosmosTick({required double phase}) {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_f_32(phase, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_telemetry_dto,
@@ -439,7 +471,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_i_64(starId, serializer);
         sse_encode_String(newRawBody, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_star_document_dto,
@@ -479,6 +511,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   StarDocumentDto dco_decode_box_autoadd_star_document_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_star_document_dto(raw);
+  }
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
   }
 
   @protected
@@ -591,11 +629,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
   StarDocumentDto dco_decode_star_document_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return StarDocumentDto(
       id: dco_decode_i_64(arr[0]),
       title: dco_decode_String(arr[1]),
@@ -608,11 +652,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       posY: dco_decode_f_32(arr[8]),
       radius: dco_decode_f_32(arr[9]),
       energy: dco_decode_f_32(arr[10]),
-      tags: dco_decode_list_String(arr[11]),
-      links: dco_decode_list_String(arr[12]),
-      connectedStars: dco_decode_list_connected_star_dto(arr[13]),
-      createdEpochMs: dco_decode_i_64(arr[14]),
-      updatedEpochMs: dco_decode_i_64(arr[15]),
+      colorRgb: dco_decode_opt_box_autoadd_u_32(arr[11]),
+      tags: dco_decode_list_String(arr[12]),
+      links: dco_decode_list_String(arr[13]),
+      connectedStars: dco_decode_list_connected_star_dto(arr[14]),
+      createdEpochMs: dco_decode_i_64(arr[15]),
+      updatedEpochMs: dco_decode_i_64(arr[16]),
     );
   }
 
@@ -620,13 +665,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   StarLabelDto dco_decode_star_label_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return StarLabelDto(
       id: dco_decode_i_64(arr[0]),
       title: dco_decode_String(arr[1]),
       isDocument: dco_decode_bool(arr[2]),
       clusterId: dco_decode_u_32(arr[3]),
+      colorRgb: dco_decode_opt_box_autoadd_u_32(arr[4]),
     );
   }
 
@@ -700,6 +746,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_star_document_dto(deserializer));
+  }
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_u_32(deserializer));
   }
 
   @protected
@@ -859,6 +911,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_u_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   StarDocumentDto sse_decode_star_document_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_i_64(deserializer);
@@ -872,6 +935,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_posY = sse_decode_f_32(deserializer);
     var var_radius = sse_decode_f_32(deserializer);
     var var_energy = sse_decode_f_32(deserializer);
+    var var_colorRgb = sse_decode_opt_box_autoadd_u_32(deserializer);
     var var_tags = sse_decode_list_String(deserializer);
     var var_links = sse_decode_list_String(deserializer);
     var var_connectedStars = sse_decode_list_connected_star_dto(deserializer);
@@ -889,6 +953,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         posY: var_posY,
         radius: var_radius,
         energy: var_energy,
+        colorRgb: var_colorRgb,
         tags: var_tags,
         links: var_links,
         connectedStars: var_connectedStars,
@@ -903,11 +968,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_title = sse_decode_String(deserializer);
     var var_isDocument = sse_decode_bool(deserializer);
     var var_clusterId = sse_decode_u_32(deserializer);
+    var var_colorRgb = sse_decode_opt_box_autoadd_u_32(deserializer);
     return StarLabelDto(
         id: var_id,
         title: var_title,
         isDocument: var_isDocument,
-        clusterId: var_clusterId);
+        clusterId: var_clusterId,
+        colorRgb: var_colorRgb);
   }
 
   @protected
@@ -987,6 +1054,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       StarDocumentDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_star_document_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self, serializer);
   }
 
   @protected
@@ -1120,6 +1193,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_u_32(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_star_document_dto(
       StarDocumentDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -1134,6 +1217,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_f_32(self.posY, serializer);
     sse_encode_f_32(self.radius, serializer);
     sse_encode_f_32(self.energy, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.colorRgb, serializer);
     sse_encode_list_String(self.tags, serializer);
     sse_encode_list_String(self.links, serializer);
     sse_encode_list_connected_star_dto(self.connectedStars, serializer);
@@ -1148,6 +1232,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.title, serializer);
     sse_encode_bool(self.isDocument, serializer);
     sse_encode_u_32(self.clusterId, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.colorRgb, serializer);
   }
 
   @protected

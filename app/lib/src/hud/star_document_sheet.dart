@@ -3,13 +3,15 @@ import 'package:flutter/services.dart';
 
 import '../datasource/cosmos_models.dart';
 import '../theme/enuma_tokens.dart';
+import 'quick_capture_bar.dart';
 
-/// Non-modal Star Document Reader & Inline Multi-Line Editor Sheet.
+/// Non-modal Star Document Reader, Live Node Color Switcher, & Inline Multi-Line Editor Sheet.
 class StarDocumentSheet extends StatefulWidget {
   final StarDocumentModel document;
   final bool isMobileLayout;
   final VoidCallback onClose;
   final Future<void> Function(int starId, String updatedBody) onSave;
+  final Future<void> Function(int starId, int? colorRgb) onColorChange;
   final ValueChanged<int> onJumpToStar;
 
   const StarDocumentSheet({
@@ -18,6 +20,7 @@ class StarDocumentSheet extends StatefulWidget {
     required this.isMobileLayout,
     required this.onClose,
     required this.onSave,
+    required this.onColorChange,
     required this.onJumpToStar,
   });
 
@@ -206,6 +209,10 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
   @override
   Widget build(BuildContext context) {
     final StarDocumentModel doc = widget.document;
+    final Color nodeAccent = EnumaTokens.resolveNodeColor(
+      customRgb: doc.colorRgb,
+      clusterId: doc.clusterId,
+    );
 
     return Container(
       decoration: BoxDecoration(
@@ -234,15 +241,12 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                     vertical: 2.5,
                   ),
                   decoration: BoxDecoration(
-                    border: Border.all(
-                      color: const Color(0x66F59E0B),
-                      width: 1.0,
-                    ),
+                    border: Border.all(color: nodeAccent, width: 1.0),
                   ),
                   child: Text(
                     '◈ ${doc.constellationName}',
-                    style: const TextStyle(
-                      color: EnumaTokens.starGold,
+                    style: TextStyle(
+                      color: nodeAccent,
                       fontFamily: EnumaTokens.monoFont,
                       fontFamilyFallback: EnumaTokens.monoFallback,
                       fontSize: 11.5,
@@ -252,7 +256,7 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                 const SizedBox(width: 8.0),
                 Expanded(
                   child: Text(
-                    '${doc.isDocument ? 'DOCUMENT' : 'STAR'} #${doc.id} · ${_formatEpoch(doc.updatedEpochMs)}',
+                    '${doc.isDocument ? 'DOCUMENT' : 'NODE'} #${doc.id} · ${_formatEpoch(doc.updatedEpochMs)}',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: EnumaTokens.textMuted,
@@ -296,7 +300,7 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                       ),
                     ),
                   )
-                else ...<Widget>[
+                else
                   GestureDetector(
                     onTap: _saving ? null : _commitEdit,
                     child: Container(
@@ -323,7 +327,6 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                       ),
                     ),
                   ),
-                ],
                 const SizedBox(width: 8.0),
                 InkWell(
                   onTap: widget.onClose,
@@ -334,6 +337,41 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                       size: 16.0,
                       color: EnumaTokens.textSecondary,
                     ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Live Node Color Swatch Row
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14.0,
+              vertical: 7.0,
+            ),
+            decoration: const BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: EnumaTokens.hairline, width: 1.0),
+              ),
+            ),
+            child: Row(
+              children: <Widget>[
+                const Text(
+                  'COLOR',
+                  style: TextStyle(
+                    color: EnumaTokens.textMuted,
+                    fontFamily: EnumaTokens.monoFont,
+                    fontSize: 10.5,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+                const SizedBox(width: 10.0),
+                Expanded(
+                  child: NodeColorPaletteRow(
+                    selectedRgb: doc.colorRgb,
+                    onSelect: (int? rgb) {
+                      widget.onColorChange(doc.id, rgb);
+                    },
                   ),
                 ),
               ],

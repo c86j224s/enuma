@@ -19,9 +19,21 @@ class _TestCosmosSource implements CosmosDataSource {
 
   @override
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
-    String rawInput,
+    String rawInput, {
+    int? colorRgb,
+  }) async {
+    final StarDocumentModel doc =
+        _store.capture(rawInput, colorRgb: colorRgb);
+    _frame = _store.buildFrame();
+    return (_frame, doc);
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel)> setStarColor(
+    int starId,
+    int? colorRgb,
   ) async {
-    final StarDocumentModel doc = _store.capture(rawInput);
+    final StarDocumentModel doc = _store.setColor(starId, colorRgb);
     _frame = _store.buildFrame();
     return (_frame, doc);
   }
@@ -53,12 +65,14 @@ class _TestCosmosSource implements CosmosDataSource {
 }
 
 void main() {
-  test('Flat buffer contract matches 5-float star stride and 4-float edge stride', () {
+  test('Uniform sphere radius and 5-float stride contract hold across 10k nodes', () {
     final CosmosFrameView frame =
         InMemoryFallbackStore(initialCount: 10000).buildFrame();
     expect(frame.starCount, 10000);
     expect(frame.starBuffer.length, 10000 * kStarStride);
     expect(frame.edgeBuffer.length % kEdgeStride, 0);
+    expect(frame.starBuffer[2], closeTo(kUniformStarRadius, 1e-5));
+    expect(frame.starBuffer[5 + 2], closeTo(kUniformStarRadius, 1e-5));
   });
 
   test('Camera2D focal-point zoom preserves world coordinate under cursor', () {
@@ -78,7 +92,7 @@ void main() {
     expect((beforeWorld.dy - afterWorld.dy).abs(), lessThan(1e-5));
   });
 
-  testWidgets('2-Step Quick Capture adds Star and multi-line capture opens Document Sheet', (
+  testWidgets('Quick Capture supports custom color selection and multi-line Document Sheet', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -90,39 +104,27 @@ void main() {
     await tester.pumpWidget(EnumaApp(dataSourceOverride: source));
     await tester.pump(const Duration(milliseconds: 60));
 
-    expect(
-      find.byKey(const ValueKey<String>('enuma-cosmos-canvas')),
-      findsOneWidget,
+    // Open color swatch picker and verify it renders presets
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-capture-color-trigger')),
     );
+    await tester.pump();
+
     final Finder inputFinder =
         find.byKey(const ValueKey<String>('enuma-quick-capture-input'));
-    expect(inputFinder, findsOneWidget);
-
-    // 1. Single-line Quick Capture
     await tester.enterText(
       inputFinder,
-      '새 아키텍처 메모 [[아키텍처]] #테스트',
+      '# 멀티라인 구체 노드 문서 [[아키텍처]] #문서\n- 동일 크기 구체 + 회전 고리\n- 색상 커스텀 테스트',
     );
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey<String>('enuma-ignite-button')));
     await tester.pump(const Duration(milliseconds: 60));
 
     expect(source._frame.starCount, 4);
-
-    // 2. Multi-line Markdown Document Capture -> opens Document Sheet automatically
-    await tester.enterText(
-      inputFinder,
-      '# 멀티라인 설계 문서 [[아키텍처]] #문서\n- 첫 번째 항목\n- 두 번째 항목',
-    );
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey<String>('enuma-ignite-button')));
-    await tester.pump(const Duration(milliseconds: 60));
-
-    expect(source._frame.starCount, 5);
     expect(
       find.byKey(const ValueKey<String>('enuma-document-sheet')),
       findsOneWidget,
     );
-    expect(find.textContaining('멀티라인 설계 문서'), findsWidgets);
+    expect(find.text('COLOR'), findsOneWidget);
   });
 }

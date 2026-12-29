@@ -9,7 +9,6 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These functions are ignored because they are not marked as `pub`: `map_connected`, `map_doc`, `map_telemetry`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
-/// Initializes the SQLite WAL + FTS5 cosmos engine (`db_path = None` uses default user data path).
 TelemetryDto initCosmos({String? dbPath}) =>
     RustLib.instance.api.crateApiCosmosApiInitCosmos(dbPath: dbPath);
 
@@ -31,8 +30,13 @@ List<ConstellationDto> getConstellations() =>
 List<StarLabelDto> getStarLabels() =>
     RustLib.instance.api.crateApiCosmosApiGetStarLabels();
 
-StarDocumentDto captureStar({required String rawInput}) =>
-    RustLib.instance.api.crateApiCosmosApiCaptureStar(rawInput: rawInput);
+StarDocumentDto captureStar({required String rawInput, int? colorRgb}) =>
+    RustLib.instance.api
+        .crateApiCosmosApiCaptureStar(rawInput: rawInput, colorRgb: colorRgb);
+
+StarDocumentDto setStarColor({required PlatformInt64 starId, int? colorRgb}) =>
+    RustLib.instance.api
+        .crateApiCosmosApiSetStarColor(starId: starId, colorRgb: colorRgb);
 
 StarDocumentDto updateStar(
         {required PlatformInt64 starId, required String newRawBody}) =>
@@ -159,6 +163,7 @@ class StarDocumentDto {
   final double posY;
   final double radius;
   final double energy;
+  final int? colorRgb;
   final List<String> tags;
   final List<String> links;
   final List<ConnectedStarDto> connectedStars;
@@ -177,6 +182,7 @@ class StarDocumentDto {
     required this.posY,
     required this.radius,
     required this.energy,
+    this.colorRgb,
     required this.tags,
     required this.links,
     required this.connectedStars,
@@ -197,6 +203,7 @@ class StarDocumentDto {
       posY.hashCode ^
       radius.hashCode ^
       energy.hashCode ^
+      colorRgb.hashCode ^
       tags.hashCode ^
       links.hashCode ^
       connectedStars.hashCode ^
@@ -219,6 +226,7 @@ class StarDocumentDto {
           posY == other.posY &&
           radius == other.radius &&
           energy == other.energy &&
+          colorRgb == other.colorRgb &&
           tags == other.tags &&
           links == other.links &&
           connectedStars == other.connectedStars &&
@@ -231,17 +239,23 @@ class StarLabelDto {
   final String title;
   final bool isDocument;
   final int clusterId;
+  final int? colorRgb;
 
   const StarLabelDto({
     required this.id,
     required this.title,
     required this.isDocument,
     required this.clusterId,
+    this.colorRgb,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^ title.hashCode ^ isDocument.hashCode ^ clusterId.hashCode;
+      id.hashCode ^
+      title.hashCode ^
+      isDocument.hashCode ^
+      clusterId.hashCode ^
+      colorRgb.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -251,7 +265,8 @@ class StarLabelDto {
           id == other.id &&
           title == other.title &&
           isDocument == other.isDocument &&
-          clusterId == other.clusterId;
+          clusterId == other.clusterId &&
+          colorRgb == other.colorRgb;
 }
 
 class TelemetryDto {

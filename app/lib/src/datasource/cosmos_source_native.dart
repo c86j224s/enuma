@@ -100,6 +100,7 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
               title: s.title,
               isDocument: s.isDocument,
               clusterId: s.clusterId,
+              colorRgb: s.colorRgb,
             ),
           )
           .toList(growable: false);
@@ -170,6 +171,7 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
       posY: d.posY,
       radius: d.radius,
       energy: d.energy,
+      colorRgb: d.colorRgb,
       tags: d.tags,
       links: d.links,
       connectedStars: d.connectedStars
@@ -200,14 +202,41 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
   }
 
   @override
-  Future<(CosmosFrameView, StarDocumentModel)> captureStar(String rawInput) async {
+  Future<(CosmosFrameView, StarDocumentModel)> captureStar(
+    String rawInput, {
+    int? colorRgb,
+  }) async {
     if (_fallbackStore != null) {
-      final StarDocumentModel doc = _fallbackStore!.capture(rawInput);
+      final StarDocumentModel doc =
+          _fallbackStore!.capture(rawInput, colorRgb: colorRgb);
       _cachedFrame = _fallbackStore!.buildFrame();
       return (_cachedFrame!, doc);
     }
-    final rust_api.StarDocumentDto dto =
-        rust_api.captureStar(rawInput: rawInput);
+    final rust_api.StarDocumentDto dto = rust_api.captureStar(
+      rawInput: rawInput,
+      colorRgb: colorRgb,
+    );
+    final StarDocumentModel doc = _mapRustDoc(dto);
+    _focusedStarId = doc.id;
+    final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
+    _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
+    return (_cachedFrame!, doc);
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel)> setStarColor(
+    int starId,
+    int? colorRgb,
+  ) async {
+    if (_fallbackStore != null) {
+      final StarDocumentModel doc = _fallbackStore!.setColor(starId, colorRgb);
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return (_cachedFrame!, doc);
+    }
+    final rust_api.StarDocumentDto dto = rust_api.setStarColor(
+      starId: starId,
+      colorRgb: colorRgb,
+    );
     final StarDocumentModel doc = _mapRustDoc(dto);
     _focusedStarId = doc.id;
     final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);

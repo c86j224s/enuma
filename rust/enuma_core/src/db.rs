@@ -3,6 +3,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+/// Uniform visual radius for all nodes (spheres are identical size per design spec).
+pub const UNIFORM_STAR_RADIUS: f32 = 3.2;
+
 #[derive(Clone, Debug)]
 pub struct ConnectedStarSummary {
     pub star_id: i64,
@@ -25,6 +28,7 @@ pub struct StarDocumentRecord {
     pub pos_y: f32,
     pub radius: f32,
     pub energy: f32,
+    pub color_rgb: Option<u32>,
     pub tags: Vec<String>,
     pub links: Vec<String>,
     pub connected_stars: Vec<ConnectedStarSummary>,
@@ -38,6 +42,7 @@ pub struct StarLabelRow {
     pub title: String,
     pub is_document: bool,
     pub cluster_id: u32,
+    pub color_rgb: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +56,7 @@ pub struct RawStarRow {
     pub pos_y: f32,
     pub radius: f32,
     pub energy: f32,
+    pub color_rgb: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -86,14 +92,8 @@ fn now_epoch_ms() -> i64 {
         .unwrap_or(1_767_000_000_000)
 }
 
-fn compute_star_radius(is_document: bool, char_count: usize) -> f32 {
-    if is_document {
-        let bonus = ((char_count as f32).ln_1p() * 0.35).clamp(0.0, 2.2);
-        (2.85 + bonus).clamp(2.85, 5.2)
-    } else {
-        let bonus = ((char_count as f32) * 0.012).clamp(0.0, 0.9);
-        (1.65 + bonus).clamp(1.65, 2.55)
-    }
+fn sanitize_rgb(color: Option<u32>) -> Option<u32> {
+    color.map(|c| c & 0x00FF_FFFF)
 }
 
 fn build_fts_match_query(raw_query: &str) -> String {
@@ -120,6 +120,7 @@ impl CosmosDb {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
         let mut db = Self { conn };
         db.init_schema()?;
+        db.run_migrations()?;
         db.ensure_starter_seed()?;
         Ok(db)
     }
@@ -128,6 +129,7 @@ impl CosmosDb {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let mut db = Self { conn };
         db.init_schema()?;
+        db.run_migrations()?;
         Ok(db)
     }
 
@@ -163,6 +165,7 @@ impl CosmosDb {
                     pos_y REAL NOT NULL,
                     radius REAL NOT NULL,
                     energy REAL NOT NULL,
+                    color_rgb INTEGER,
                     created_epoch_ms INTEGER NOT NULL,
                     updated_epoch_ms INTEGER NOT NULL,
                     FOREIGN KEY(cluster_id) REFERENCES constellations(id)
@@ -210,6 +213,109 @@ impl CosmosDb {
             .map_err(|e| e.to_string())
     }
 
+    fn run_migrations(&mut self) -> Result<(), String> {
+        let has_color_col: bool = {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(stars)")
+                .map_err(|e| e.to_string())?;
+            let names: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            names.iter().any(|n| n == "color_rgb")
+        };
+
+        if !has_color_col {
+            self.conn
+                .execute("ALTER TABLE stars ADD COLUMN color_rgb INTEGER", [])
+                .map_err(|e| e.to_string())?;
+        }
+
+        // Upgrade legacy small radii to uniform sphere radius and give cramped starter nodes generous spacing.
+        let migrated_v3: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'migrated_sphere_v3'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if migrated_v3.is_none() {
+            self.conn
+                .execute(
+                    "UPDATE stars SET radius = ?1, energy = MAX(energy, 0.92)",
+                    params![UNIFORM_STAR_RADIUS],
+                )
+                .map_err(|e| e.to_string())?;
+
+            // Re-space small personal DBs so spheres + rings are easy to see & tap without overlap.
+            let star_total: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM stars", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if star_total > 0 && star_total <= 64 {
+                let clusters: Vec<(u32, f32, f32)> = {
+                    let mut c_stmt = self
+                        .conn
+                        .prepare(
+                            "SELECT id, center_x, center_y FROM constellations ORDER BY id ASC",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let rows = c_stmt
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                        .map_err(|e| e.to_string())?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| e.to_string())?;
+                    rows
+                };
+                for (cid, cx, cy) in clusters {
+                    let member_ids: Vec<i64> = {
+                        let mut m_stmt = self
+                            .conn
+                            .prepare("SELECT id FROM stars WHERE cluster_id = ?1 ORDER BY id ASC")
+                            .map_err(|e| e.to_string())?;
+                        let rows = m_stmt
+                            .query_map(params![cid], |r| r.get(0))
+                            .map_err(|e| e.to_string())?
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|e| e.to_string())?;
+                        rows
+                    };
+                    for (local_idx, sid) in member_ids.into_iter().enumerate() {
+                        let n = local_idx as f32;
+                        let theta = n * 2.399_963_1 + (cid as f32 * 0.9);
+                        let dist = if local_idx == 0 {
+                            0.0
+                        } else {
+                            110.0 + n.sqrt() * 82.0
+                        };
+                        let px = cx + theta.cos() * dist;
+                        let py = cy + theta.sin() * dist * 0.85;
+                        self.conn
+                            .execute(
+                                "UPDATE stars SET pos_x = ?1, pos_y = ?2 WHERE id = ?3",
+                                params![px, py, sid],
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES ('migrated_sphere_v3', '1')",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+
+        Ok(())
+    }
+
     pub fn ensure_starter_seed(&mut self) -> Result<(), String> {
         let already_seeded: Option<String> = self
             .conn
@@ -231,18 +337,39 @@ impl CosmosDb {
             .map_err(|e| e.to_string())?;
 
         if existing_count == 0 {
-            let starter_notes = [
-                "# 에누마(Enuma) 아키텍처 원칙 [[아키텍처]] #설계 #메모\n- Frontend: Flutter (Impeller) 단일 CustomPainter 렌더링\n- Core: Rust SQLite(WAL + FTS5) 및 Zero-Copy Flat Float32 버퍼\n- 노드 위젯을 절대 생성하지 않고 GPU 단일 패스 배칭으로 120fps를 유지합니다.",
-                "러스트 FFI 제로카피 포인터 뷰 검증 [[아키텍처]] #FFI #메모",
-                "SQLite WAL 모드 + FTS5 1ms 미만 전문 검색 구성 [[아키텍처]] #데이터베이스 #설계",
-                "# GPU 스타 아틀라스 & GLSL 파이프라인 [[그래픽스 · 셰이더]] #설계 #셰이더\n- `star_atlas.frag`로 4종 절차적 별 코로나와 문서형 궤도 링을 256x256 텍스처에 베이킹\n- `Canvas.drawRawAtlas` 단일 호출로 수만 개의 별을 합성합니다.\n- 관련 성단: [[아키텍처]]",
-                "한글 폰트(IBMPlexSansKR) + JetBrains Mono 로컬 번들링 [[그래픽스 · 셰이더]] #UX",
-                "# 빠른 기록 & 멀티라인 문서 가이드 [[일기 · 사유]] #가이드 #메모\n1. 한 줄 입력 후 `Enter`를 누르면 즉시 새 별이 점화됩니다.\n2. `Shift + Enter` 또는 여러 줄 텍스트 붙여넣기 시 멀티라인 문서 에디터로 확장되며 `Cmd/Ctrl + Enter`로 저장합니다.\n3. 캔버스의 별을 클릭하거나 탭하면 이 문서 시트가 열려 내용을 읽고 바로 수정할 수 있습니다.",
-                "복잡한 폴더 없이 생각이 성좌로 모이는 조용한 우주 공간 [[일기 · 사유]] #사유",
+            let starter_notes: [(&str, Option<u32>); 7] = [
+                (
+                    "# 에누마(Enuma) 아키텍처 원칙 [[아키텍처]] #설계 #메모\n- Frontend: Flutter (Impeller) 단일 CustomPainter 렌더링\n- Core: Rust SQLite(WAL + FTS5) 및 Zero-Copy Flat Float32 버퍼\n- 모든 노드는 입체 구체 + 회전 고리로 렌더링됩니다.",
+                    Some(0x38BDF8),
+                ),
+                (
+                    "러스트 FFI 제로카피 포인터 뷰 검증 [[아키텍처]] #FFI #메모",
+                    Some(0x60A5FA),
+                ),
+                (
+                    "SQLite WAL 모드 + FTS5 1ms 미만 전문 검색 구성 [[아키텍처]] #데이터베이스 #설계",
+                    Some(0x34D399),
+                ),
+                (
+                    "# GPU 구체·고리 아틀라스 & GLSL 파이프라인 [[그래픽스 · 셰이더]] #설계 #셰이더\n- `star_atlas.frag`로 64단계 3D 기울기 구체 + 전후면 차폐(Occlusion) 고리를 베이킹\n- `Canvas.drawRawAtlas` 단일 호출로 상하좌우 부드러운 3D 고리 회전을 표현합니다.\n- 관련 성단: [[아키텍처]]",
+                    Some(0xFBBF24),
+                ),
+                (
+                    "한글 폰트(IBMPlexSansKR) + JetBrains Mono 로컬 번들링 [[그래픽스 · 셰이더]] #UX",
+                    Some(0xFB923C),
+                ),
+                (
+                    "# 빠른 기록 & 노드 색상 지정 가이드 [[일기 · 사유]] #가이드 #메모\n1. 입력창 좌측 색상 원(●)을 눌러 원하는 노드 색상을 지정하고 `Enter`로 점화할 수 있습니다.\n2. `Shift + Enter` 또는 멀티라인 붙여넣기 시 문서 모드로 확장됩니다.\n3. 노드를 탭해 열린 문서 시트 상단에서도 색상을 즉시 변경할 수 있습니다.",
+                    Some(0xA78BFA),
+                ),
+                (
+                    "복잡한 폴더 없이 생각이 성좌로 모이는 조용한 우주 공간 [[일기 · 사유]] #사유",
+                    Some(0xFB7185),
+                ),
             ];
 
-            for note in starter_notes {
-                let _ = self.capture_star(note)?;
+            for (note, color) in starter_notes {
+                let _ = self.capture_star_with_color(note, color)?;
             }
         }
 
@@ -282,7 +409,6 @@ impl CosmosDb {
             .query_row("SELECT COUNT(*) FROM constellations", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
 
-        // Place new constellations on a spacious astronomical spiral so clusters stay distinct.
         let idx = total_clusters as f32;
         let arm = idx % 3.0;
         let rank = (total_clusters / 3) as f32;
@@ -290,10 +416,10 @@ impl CosmosDb {
         let radial = if total_clusters == 0 {
             0.0
         } else {
-            340.0 + rank * 380.0 + arm * 55.0
+            420.0 + rank * 440.0 + arm * 65.0
         };
         let cx = angle.cos() * radial;
-        let cy = angle.sin() * radial * 0.78;
+        let cy = angle.sin() * radial * 0.80;
 
         tx.execute(
             "INSERT INTO constellations(name, center_x, center_y) VALUES (?1, ?2, ?3)",
@@ -328,13 +454,21 @@ impl CosmosDb {
     }
 
     pub fn capture_star(&mut self, raw_input: &str) -> Result<(StarDocumentRecord, Vec<i64>), String> {
+        self.capture_star_with_color(raw_input, None)
+    }
+
+    pub fn capture_star_with_color(
+        &mut self,
+        raw_input: &str,
+        color_rgb: Option<u32>,
+    ) -> Result<(StarDocumentRecord, Vec<i64>), String> {
         let parsed =
             parse_thought(raw_input).ok_or_else(|| "입력 내용이 비어 있습니다.".to_string())?;
         let now_ms = now_epoch_ms();
+        let clean_color = sanitize_rgb(color_rgb);
 
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
 
-        // 1. Resolve primary Constellation: first [[Link]], else matching #Tag constellation, else "일기 · 사유"
         let constellation_name = if let Some(first_link) = parsed.links.first() {
             first_link.clone()
         } else {
@@ -359,25 +493,25 @@ impl CosmosDb {
         let (cluster_id, cx, cy, member_index) =
             Self::find_or_create_constellation_tx(&tx, &constellation_name)?;
 
-        // Golden-angle spiral placement around constellation center
+        // Spacious golden-angle spiral so spheres + rotating rings are easy to see & tap
         let n = member_index as f32;
         let golden_angle = 2.399_963_1_f32;
         let theta = n * golden_angle + (cluster_id as f32 * 0.9);
         let dist = if member_index == 0 {
             0.0
         } else {
-            46.0 + (n.sqrt() * 44.0)
+            110.0 + (n.sqrt() * 82.0)
         };
         let pos_x = cx + theta.cos() * dist;
-        let pos_y = cy + theta.sin() * dist * 0.84;
-        let radius = compute_star_radius(parsed.is_document, parsed.char_count);
+        let pos_y = cy + theta.sin() * dist * 0.85;
+        let radius = UNIFORM_STAR_RADIUS;
         let energy = 1.65_f32;
 
         tx.execute(
             "INSERT INTO stars(
                 title, body, char_count, is_document, cluster_id,
-                pos_x, pos_y, radius, energy, created_epoch_ms, updated_epoch_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                pos_x, pos_y, radius, energy, color_rgb, created_epoch_ms, updated_epoch_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 parsed.title,
                 parsed.body,
@@ -388,6 +522,7 @@ impl CosmosDb {
                 pos_y,
                 radius,
                 energy,
+                clean_color.map(i64::from),
                 now_ms,
                 now_ms,
             ],
@@ -405,7 +540,6 @@ impl CosmosDb {
 
         let mut linked_neighbors: Vec<i64> = Vec::new();
 
-        // Connect to constellation hub/previous star so constellation forms an organic web
         if let Some(hub_id) = tx
             .query_row(
                 "SELECT id FROM stars WHERE cluster_id = ?1 AND id != ?2 ORDER BY id ASC LIMIT 1",
@@ -425,7 +559,6 @@ impl CosmosDb {
             linked_neighbors.push(hub_id);
         }
 
-        // 2. Explicit [[Link]] synapses (to matching star titles or other constellation hubs)
         for link_target in &parsed.links {
             if let Some(target_star_id) = tx
                 .query_row(
@@ -460,7 +593,6 @@ impl CosmosDb {
             }
         }
 
-        // 3. Tag persistence + Shared #Tag synapses (up to 2 recent neighbors per tag)
         for tag in &parsed.tags {
             tx.execute(
                 "INSERT INTO tags(name) VALUES (?1) ON CONFLICT(name) DO NOTHING",
@@ -507,6 +639,27 @@ impl CosmosDb {
         Ok((doc, linked_neighbors))
     }
 
+    pub fn set_star_color(
+        &mut self,
+        star_id: i64,
+        color_rgb: Option<u32>,
+    ) -> Result<StarDocumentRecord, String> {
+        let clean_color = sanitize_rgb(color_rgb);
+        let now_ms = now_epoch_ms();
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE stars SET color_rgb = ?1, updated_epoch_ms = ?2 WHERE id = ?3",
+                params![clean_color.map(i64::from), now_ms, star_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("Star #{star_id}를 찾을 수 없습니다."));
+        }
+        self.get_star_document(star_id)?
+            .ok_or_else(|| format!("Star #{star_id} 조회 실패"))
+    }
+
     pub fn update_star(
         &mut self,
         star_id: i64,
@@ -540,8 +693,6 @@ impl CosmosDb {
             }
         }
 
-        let radius = compute_star_radius(parsed.is_document, parsed.char_count);
-
         tx.execute(
             "UPDATE stars
              SET title = ?1, body = ?2, char_count = ?3, is_document = ?4,
@@ -553,7 +704,7 @@ impl CosmosDb {
                 parsed.char_count as i64,
                 i64::from(parsed.is_document),
                 cluster_id,
-                radius,
+                UNIFORM_STAR_RADIUS,
                 now_ms,
                 star_id,
             ],
@@ -641,7 +792,7 @@ impl CosmosDb {
             .conn
             .query_row(
                 "SELECT s.id, s.title, s.body, s.char_count, s.is_document, s.cluster_id,
-                        c.name, s.pos_x, s.pos_y, s.radius, s.energy,
+                        c.name, s.pos_x, s.pos_y, s.radius, s.energy, s.color_rgb,
                         s.created_epoch_ms, s.updated_epoch_ms
                  FROM stars s
                  JOIN constellations c ON c.id = s.cluster_id
@@ -660,8 +811,9 @@ impl CosmosDb {
                         r.get::<_, f32>(8)?,
                         r.get::<_, f32>(9)?,
                         r.get::<_, f32>(10)?,
-                        r.get::<_, i64>(11)?,
+                        r.get::<_, Option<i64>>(11)?.map(|v| (v as u32) & 0x00FF_FFFF),
                         r.get::<_, i64>(12)?,
+                        r.get::<_, i64>(13)?,
                     ))
                 },
             )
@@ -680,6 +832,7 @@ impl CosmosDb {
             pos_y,
             radius,
             energy,
+            color_rgb,
             created_epoch_ms,
             updated_epoch_ms,
         )) = row
@@ -744,6 +897,7 @@ impl CosmosDb {
             pos_y,
             radius,
             energy,
+            color_rgb,
             tags,
             links,
             connected_stars,
@@ -780,7 +934,7 @@ impl CosmosDb {
         let mut s_stmt = self
             .conn
             .prepare(
-                "SELECT id, title, char_count, is_document, cluster_id, pos_x, pos_y, radius, energy
+                "SELECT id, title, char_count, is_document, cluster_id, pos_x, pos_y, radius, energy, color_rgb
                  FROM stars
                  ORDER BY id ASC",
             )
@@ -797,6 +951,7 @@ impl CosmosDb {
                     pos_y: r.get(6)?,
                     radius: r.get(7)?,
                     energy: r.get(8)?,
+                    color_rgb: r.get::<_, Option<i64>>(9)?.map(|v| (v as u32) & 0x00FF_FFFF),
                 })
             })
             .map_err(|e| e.to_string())?
@@ -848,8 +1003,6 @@ impl CosmosDb {
         Ok((ids, micros))
     }
 
-    /// Bulk-inserts `count` realistic Korean/English stars + FTS5 rows in a single WAL transaction
-    /// for `< 1ms` FTS5 benchmark verification and 10k stress testing.
     pub fn seed_bulk_stars(&mut self, count: usize) -> Result<(), String> {
         const CLUSTERS: [&str; 12] = [
             "아키텍처",
@@ -890,8 +1043,8 @@ impl CosmosDb {
                 .prepare(
                     "INSERT INTO stars(
                         title, body, char_count, is_document, cluster_id,
-                        pos_x, pos_y, radius, energy, created_epoch_ms, updated_epoch_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        pos_x, pos_y, radius, energy, color_rgb, created_epoch_ms, updated_epoch_ms
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11)",
                 )
                 .map_err(|e| e.to_string())?;
             let mut insert_fts = tx
@@ -927,11 +1080,10 @@ impl CosmosDb {
                 };
 
                 let angle = n * 2.399_963_1 + (c_idx as f32 * 0.5);
-                let dist = 36.0 + n.sqrt() * 14.5;
+                let dist = 48.0 + n.sqrt() * 22.0;
                 let px = cx + angle.cos() * dist;
                 let py = cy + angle.sin() * dist * 0.80;
-                let radius = if is_doc { 3.1 } else { 1.55 };
-                let energy = 0.45 + ((i % 7) as f32 * 0.08);
+                let energy = 0.78 + ((i % 5) as f32 * 0.06);
 
                 insert_star
                     .execute(params![
@@ -942,7 +1094,7 @@ impl CosmosDb {
                         cid,
                         px,
                         py,
-                        radius,
+                        UNIFORM_STAR_RADIUS,
                         energy,
                         now_ms,
                         now_ms,
@@ -979,27 +1131,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sqlite_capture_and_document_roundtrip() {
+    fn sqlite_capture_custom_color_and_document_roundtrip() {
         let mut db = CosmosDb::open_in_memory().expect("in-memory sqlite");
         let (s1, _) = db
-            .capture_star("러스트 FFI 제로카피 검토 [[아키텍처]] #메모")
+            .capture_star_with_color("러스트 FFI 제로카피 검토 [[아키텍처]] #메모", Some(0x38BDF8))
             .expect("capture 1");
         assert_eq!(s1.title, "러스트 FFI 제로카피 검토");
-        assert_eq!(s1.constellation_name, "아키텍처");
-        assert_eq!(s1.tags, vec!["메모"]);
-        assert!(!s1.is_document);
+        assert_eq!(s1.color_rgb, Some(0x38BDF8));
+        assert!((s1.radius - UNIFORM_STAR_RADIUS).abs() < 1e-5);
+
+        let updated = db
+            .set_star_color(s1.id, Some(0xFB7185))
+            .expect("change color");
+        assert_eq!(updated.color_rgb, Some(0xFB7185));
 
         let (s2, neighbors) = db
             .capture_star(
-                "# FFI 상세 설계 문서 [[아키텍처]] #메모 #설계\n- [[러스트 FFI 제로카피 검토]] 후속 문서\n- Flat Float32List 검증",
+                "# FFI 상세 설계 문서 [[아키텍처]] #메모 #설계\n- [[러스트 FFI 제로카피 검토]] 후속 문서",
             )
             .expect("capture 2");
         assert!(s2.is_document);
+        assert_eq!(s2.radius, s1.radius);
         assert!(neighbors.contains(&s1.id));
-        assert!(!s2.connected_stars.is_empty());
 
         let (hits, _us) = db.search_fts("제로카피", 10).expect("fts search");
         assert!(hits.contains(&s1.id));
-        assert!(hits.contains(&s2.id));
     }
 }

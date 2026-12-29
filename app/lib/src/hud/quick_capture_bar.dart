@@ -4,15 +4,108 @@ import 'package:flutter/services.dart';
 import '../datasource/cosmos_models.dart';
 import '../theme/enuma_tokens.dart';
 
-/// Auto-expanding Quick Capture HUD bar:
-/// - Single-line mode: `Enter` ignites immediately (2-Step speed), `Shift+Enter` expands to multi-line.
-/// - Multi-line document mode: `Enter` inserts newline, `Cmd/Ctrl+Enter` ignites & saves full document.
-/// - Mobile: sits above soft keyboard with 1-tap `[[성단]]` / `#태그` chips and swipe-up / `↑` ignite.
+/// Reusable row of crisp node color swatches (`성단 기본` + 8 vivid custom colors).
+class NodeColorPaletteRow extends StatelessWidget {
+  final int? selectedRgb;
+  final ValueChanged<int?> onSelect;
+
+  const NodeColorPaletteRow({
+    super.key,
+    required this.selectedRgb,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (int i = 0;
+              i < EnumaTokens.nodeColorPresets.length;
+              i++) ...<Widget>[
+            if (i > 0) const SizedBox(width: 8.0),
+            _ColorSwatchDot(
+              preset: EnumaTokens.nodeColorPresets[i],
+              selected: selectedRgb == EnumaTokens.nodeColorPresets[i].rgb,
+              onTap: () => onSelect(EnumaTokens.nodeColorPresets[i].rgb),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ColorSwatchDot extends StatelessWidget {
+  final NodeColorPreset preset;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ColorSwatchDot({
+    required this.preset,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final int? rgb = preset.rgb;
+    final Color fill = rgb != null
+        ? Color(0xFF000000 | rgb)
+        : const Color(0xFF1E293B);
+
+    return Tooltip(
+      message: preset.name,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          width: 22.0,
+          height: 22.0,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: selected
+                  ? const Color(0xFFFFFFFF)
+                  : const Color(0x5594A3B8),
+              width: selected ? 1.8 : 1.0,
+            ),
+          ),
+          child: Container(
+            width: 14.0,
+            height: 14.0,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: fill,
+            ),
+            child: rgb == null
+                ? const Text(
+                    'A',
+                    style: TextStyle(
+                      color: EnumaTokens.textPrimary,
+                      fontFamily: EnumaTokens.monoFont,
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  )
+                : null,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Auto-expanding Quick Capture HUD bar with per-node custom color picker.
 class QuickCaptureBar extends StatefulWidget {
   final FocusNode focusNode;
   final bool isMobileLayout;
   final List<ConstellationItem> constellations;
-  final Future<void> Function(String rawText) onIgnite;
+  final Future<void> Function(String rawText, int? colorRgb) onIgnite;
   final VoidCallback onEscapeToNav;
 
   const QuickCaptureBar({
@@ -33,6 +126,8 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
   bool _manualExpanded = false;
   bool _submitting = false;
   bool _hasFocus = false;
+  bool _showColorPalette = false;
+  int? _selectedColorRgb;
 
   bool get _isMultiLine =>
       _manualExpanded || _controller.text.contains('\n');
@@ -72,13 +167,14 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
       _submitting = true;
     });
     try {
-      await widget.onIgnite(text);
+      await widget.onIgnite(text, _selectedColorRgb);
       if (!mounted) {
         return;
       }
       _controller.clear();
       setState(() {
         _manualExpanded = false;
+        _showColorPalette = false;
       });
       if (!widget.isMobileLayout) {
         widget.focusNode.requestFocus();
@@ -118,6 +214,12 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
       return KeyEventResult.ignored;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_showColorPalette) {
+        setState(() {
+          _showColorPalette = false;
+        });
+        return KeyEventResult.handled;
+      }
       if (_manualExpanded && _controller.text.trim().isEmpty) {
         setState(() {
           _manualExpanded = false;
@@ -156,12 +258,10 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
         _insertNewlineAtCursor();
         return KeyEventResult.handled;
       }
-      // Single-line Desktop Quick Capture: plain Enter ignites immediately!
       _submit();
       return KeyEventResult.handled;
     }
 
-    // In Multi-Line Document mode (or mobile soft keyboard), Enter inserts a normal newline.
     return KeyEventResult.ignored;
   }
 
@@ -216,6 +316,46 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
     );
   }
 
+  Widget _buildColorTriggerButton() {
+    final Color previewColor = _selectedColorRgb != null
+        ? Color(0xFF000000 | _selectedColorRgb!)
+        : const Color(0xFF38BDF8);
+    return Tooltip(
+      message: '노드 구체·고리 색상 선택',
+      child: GestureDetector(
+        key: const ValueKey<String>('enuma-capture-color-trigger'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          setState(() {
+            _showColorPalette = !_showColorPalette;
+          });
+        },
+        child: Container(
+          width: 22.0,
+          height: 22.0,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: _selectedColorRgb != null
+                  ? previewColor
+                  : const Color(0x8894A3B8),
+              width: 1.2,
+            ),
+          ),
+          child: Container(
+            width: 10.0,
+            height: 10.0,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: previewColor,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final bool multi = _isMultiLine;
@@ -233,6 +373,28 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
+          if (_showColorPalette)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6.0),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10.0,
+                vertical: 7.0,
+              ),
+              decoration: BoxDecoration(
+                color: EnumaTokens.hudElevated,
+                border: Border.all(color: EnumaTokens.hairlineActive, width: 1.0),
+              ),
+              child: NodeColorPaletteRow(
+                selectedRgb: _selectedColorRgb,
+                onSelect: (int? rgb) {
+                  setState(() {
+                    _selectedColorRgb = rgb;
+                    _showColorPalette = false;
+                  });
+                  widget.focusNode.requestFocus();
+                },
+              ),
+            ),
           if (widget.isMobileLayout && (_hasFocus || hasText)) ...<Widget>[
             Padding(
               padding: const EdgeInsets.only(bottom: 6.0),
@@ -255,7 +417,7 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                 ),
               ),
               padding: const EdgeInsets.symmetric(
-                horizontal: 12.0,
+                horizontal: 10.0,
                 vertical: 6.0,
               ),
               child: Column(
@@ -268,24 +430,17 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                           : CrossAxisAlignment.center,
                       children: <Widget>[
                         Padding(
-                          padding: EdgeInsets.only(top: multi ? 4.0 : 0.0),
-                          child: const Text(
-                            '>',
-                            style: TextStyle(
-                              color: EnumaTokens.starAmber,
-                              fontFamily: EnumaTokens.monoFont,
-                              fontFamilyFallback: EnumaTokens.monoFallback,
-                              fontSize: 13.0,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                          padding: EdgeInsets.only(top: multi ? 3.0 : 0.0),
+                          child: _buildColorTriggerButton(),
                         ),
                         const SizedBox(width: 8.0),
                         Expanded(
                           child: Focus(
                             onKeyEvent: _handleInputKey,
                             child: TextField(
-                              key: const ValueKey<String>('enuma-quick-capture-input'),
+                              key: const ValueKey<String>(
+                                'enuma-quick-capture-input',
+                              ),
                               controller: _controller,
                               focusNode: widget.focusNode,
                               autofocus: !widget.isMobileLayout,
@@ -316,7 +471,7 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                                 ),
                                 hintText: multi
                                     ? '마크다운 문서를 작성하세요... (첫 줄 제목 · [[성단]] · #태그)'
-                                    : '생각 점화... [[성단]] #태그 (Shift+Enter 문서 확장)',
+                                    : '생각 점화... [[성단]] #태그 (좌측 원으로 색상 지정)',
                                 hintStyle: const TextStyle(
                                   color: EnumaTokens.textMuted,
                                   fontFamily: EnumaTokens.monoFont,
@@ -488,7 +643,6 @@ class _IgniteButton extends StatelessWidget {
   }
 }
 
-/// Draws 5px 1px-thin astronomical corner ticks (`⌜ ⌝ ⌞ ⌟`) around the HUD input bar.
 class _CornerReticlePainter extends CustomPainter {
   final bool active;
 
@@ -502,16 +656,12 @@ class _CornerReticlePainter extends CustomPainter {
       ..style = PaintingStyle.stroke;
 
     const double len = 6.0;
-    // Top-left
     canvas.drawLine(Offset.zero, const Offset(len, 0), p);
     canvas.drawLine(Offset.zero, const Offset(0, len), p);
-    // Top-right
     canvas.drawLine(Offset(size.width - len, 0), Offset(size.width, 0), p);
     canvas.drawLine(Offset(size.width, 0), Offset(size.width, len), p);
-    // Bottom-left
     canvas.drawLine(Offset(0, size.height - len), Offset(0, size.height), p);
     canvas.drawLine(Offset(0, size.height), Offset(len, size.height), p);
-    // Bottom-right
     canvas.drawLine(
       Offset(size.width - len, size.height),
       Offset(size.width, size.height),

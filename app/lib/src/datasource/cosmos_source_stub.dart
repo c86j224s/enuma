@@ -14,8 +14,21 @@ class _StubCosmosDataSource implements CosmosDataSource {
   CosmosFrameView stepTick(double phase) => _frame;
 
   @override
-  Future<(CosmosFrameView, StarDocumentModel)> captureStar(String rawInput) async {
-    final StarDocumentModel doc = _store.capture(rawInput);
+  Future<(CosmosFrameView, StarDocumentModel)> captureStar(
+    String rawInput, {
+    int? colorRgb,
+  }) async {
+    final StarDocumentModel doc = _store.capture(rawInput, colorRgb: colorRgb);
+    _frame = _store.buildFrame();
+    return (_frame, doc);
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel)> setStarColor(
+    int starId,
+    int? colorRgb,
+  ) async {
+    final StarDocumentModel doc = _store.setColor(starId, colorRgb);
     _frame = _store.buildFrame();
     return (_frame, doc);
   }
@@ -39,7 +52,8 @@ class _StubCosmosDataSource implements CosmosDataSource {
 
   @override
   Future<CosmosFrameView> seedBenchmarkStars(int count) async {
-    final InMemoryFallbackStore bulk = InMemoryFallbackStore(initialCount: count);
+    final InMemoryFallbackStore bulk =
+        InMemoryFallbackStore(initialCount: count);
     _frame = bulk.buildFrame();
     return _frame;
   }

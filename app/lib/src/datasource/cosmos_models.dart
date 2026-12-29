@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-/// Node buffer stride: `[x, y, radius, cluster_id, energy]` (5 floats).
+/// Node buffer stride: `[x, y, radius, color_or_cluster_slot, energy]` (5 floats).
 const int kStarStride = 5;
 
 /// Edge buffer stride: `[x1, y1, x2, y2]` (4 floats).
@@ -9,6 +9,16 @@ const int kEdgeStride = 4;
 
 /// Binary wire v2 header length in bytes (40 bytes, 8-byte aligned).
 const int kWireHeaderBytes = 40;
+
+/// Uniform sphere radius for all nodes.
+const double kUniformStarRadius = 3.2;
+
+double encodeColorSlot(int clusterId, int? customRgb) {
+  if (customRgb != null) {
+    return -(((customRgb & 0x00FFFFFF) + 1).toDouble());
+  }
+  return clusterId.toDouble();
+}
 
 class ConstellationItem {
   final int id;
@@ -31,12 +41,14 @@ class StarLabelItem {
   final String title;
   final bool isDocument;
   final int clusterId;
+  final int? colorRgb;
 
   const StarLabelItem({
     required this.id,
     required this.title,
     required this.isDocument,
     required this.clusterId,
+    this.colorRgb,
   });
 }
 
@@ -79,6 +91,7 @@ class StarDocumentModel {
   final double posY;
   final double radius;
   final double energy;
+  final int? colorRgb;
   final List<String> tags;
   final List<String> links;
   final List<ConnectedStarItem> connectedStars;
@@ -97,6 +110,7 @@ class StarDocumentModel {
     required this.posY,
     required this.radius,
     required this.energy,
+    this.colorRgb,
     required this.tags,
     required this.links,
     required this.connectedStars,
@@ -111,6 +125,7 @@ class StarDocumentModel {
         (map['links'] as List<dynamic>?) ?? const <dynamic>[];
     final List<dynamic> rawConn =
         (map['connected_stars'] as List<dynamic>?) ?? const <dynamic>[];
+    final num? rawColor = map['color_rgb'] as num?;
 
     return StarDocumentModel(
       id: (map['id'] as num).toInt(),
@@ -124,6 +139,7 @@ class StarDocumentModel {
       posY: (map['pos_y'] as num).toDouble(),
       radius: (map['radius'] as num).toDouble(),
       energy: (map['energy'] as num).toDouble(),
+      colorRgb: rawColor?.toInt(),
       tags: rawTags.map((dynamic e) => e.toString()).toList(growable: false),
       links: rawLinks.map((dynamic e) => e.toString()).toList(growable: false),
       connectedStars: rawConn
@@ -177,7 +193,14 @@ class CosmosFrameView {
 abstract interface class CosmosDataSource {
   Future<CosmosFrameView> initialize();
   CosmosFrameView stepTick(double phase);
-  Future<(CosmosFrameView, StarDocumentModel)> captureStar(String rawInput);
+  Future<(CosmosFrameView, StarDocumentModel)> captureStar(
+    String rawInput, {
+    int? colorRgb,
+  });
+  Future<(CosmosFrameView, StarDocumentModel)> setStarColor(
+    int starId,
+    int? colorRgb,
+  );
   Future<(CosmosFrameView, StarDocumentModel)> updateStar(
     int starId,
     String newRawBody,
@@ -198,9 +221,12 @@ class InMemoryFallbackStore {
     if (initialCount >= 100) {
       _seedBulk(initialCount);
     } else {
-      capture('러스트 FFI 제로카피 검토 [[아키텍처]] #메모');
-      capture('# 에누마 멀티라인 문서 가이드 [[일기 · 사유]] #가이드\n- Shift+Enter로 확장\n- 별을 탭해 문서를 열람·수정');
-      capture('GLSL 스타 아틀라스 렌더링 [[그래픽스 · 셰이더]] #셰이더');
+      capture('러스트 FFI 제로카피 검토 [[아키텍처]] #메모', colorRgb: 0x38BDF8);
+      capture(
+        '# 에누마 멀티라인 문서 가이드 [[일기 · 사유]] #가이드\n- Shift+Enter로 확장\n- 별을 탭해 문서를 열람·수정',
+        colorRgb: 0xA78BFA,
+      );
+      capture('GLSL 구체·고리 아틀라스 렌더링 [[그래픽스 · 셰이더]] #셰이더', colorRgb: 0xFBBF24);
       _focusedId = null;
     }
   }
@@ -218,8 +244,8 @@ class InMemoryFallbackStore {
         ConstellationItem(
           id: i,
           name: names[i],
-          centerX: math.cos(angle) * 420.0,
-          centerY: math.sin(angle) * 340.0,
+          centerX: math.cos(angle) * 480.0,
+          centerY: math.sin(angle) * 380.0,
           starCount: 0,
         ),
       );
@@ -228,7 +254,7 @@ class InMemoryFallbackStore {
       final int cid = i % names.length;
       final ConstellationItem c = _clusters[cid];
       final double a = i * 2.39996;
-      final double d = 30.0 + math.sqrt(i) * 12.0;
+      final double d = 48.0 + math.sqrt(i) * 20.0;
       final int id = i + 1;
       final bool isDoc = i % 6 == 0;
       _docs.add(
@@ -242,8 +268,8 @@ class InMemoryFallbackStore {
           constellationName: c.name,
           posX: c.centerX + math.cos(a) * d,
           posY: c.centerY + math.sin(a) * d,
-          radius: isDoc ? 3.2 : 1.7,
-          energy: 0.75,
+          radius: kUniformStarRadius,
+          energy: 0.92,
           tags: const <String>['메모'],
           links: <String>[c.name],
           connectedStars: const <ConnectedStarItem>[],
@@ -288,7 +314,7 @@ class InMemoryFallbackStore {
     return (first, links, tags, isDoc);
   }
 
-  StarDocumentModel capture(String raw) {
+  StarDocumentModel capture(String raw, {int? colorRgb}) {
     final (String title, List<String> links, List<String> tags, bool isDoc) =
         parseSimple(raw);
     final String cname = links.isNotEmpty ? links.first : '일기 · 사유';
@@ -296,7 +322,7 @@ class InMemoryFallbackStore {
     if (cid < 0) {
       cid = _clusters.length;
       final double angle = cid * 2.1;
-      final double dist = cid == 0 ? 0.0 : 380.0;
+      final double dist = cid == 0 ? 0.0 : 420.0;
       _clusters.add(
         ConstellationItem(
           id: cid,
@@ -310,7 +336,7 @@ class InMemoryFallbackStore {
     final ConstellationItem cluster = _clusters[cid];
     final int id = _docs.length + 1;
     final double theta = id * 2.39996;
-    final double r = 42.0 + math.sqrt(id) * 35.0;
+    final double r = 105.0 + math.sqrt(id) * 75.0;
     final double px = cluster.centerX + math.cos(theta) * r;
     final double py = cluster.centerY + math.sin(theta) * r;
 
@@ -345,8 +371,9 @@ class InMemoryFallbackStore {
       constellationName: cname,
       posX: px,
       posY: py,
-      radius: isDoc ? 3.5 : 1.9,
+      radius: kUniformStarRadius,
       energy: 1.7,
+      colorRgb: colorRgb,
       tags: tags,
       links: links,
       connectedStars: connected,
@@ -357,6 +384,34 @@ class InMemoryFallbackStore {
     _focusedId = id;
     _generation++;
     return doc;
+  }
+
+  StarDocumentModel setColor(int starId, int? colorRgb) {
+    final int idx = _docs.indexWhere((StarDocumentModel d) => d.id == starId);
+    final StarDocumentModel old = _docs[idx];
+    final StarDocumentModel updated = StarDocumentModel(
+      id: old.id,
+      title: old.title,
+      body: old.body,
+      charCount: old.charCount,
+      isDocument: old.isDocument,
+      clusterId: old.clusterId,
+      constellationName: old.constellationName,
+      posX: old.posX,
+      posY: old.posY,
+      radius: kUniformStarRadius,
+      energy: old.energy,
+      colorRgb: colorRgb,
+      tags: old.tags,
+      links: old.links,
+      connectedStars: old.connectedStars,
+      createdEpochMs: old.createdEpochMs,
+      updatedEpochMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _docs[idx] = updated;
+    _focusedId = starId;
+    _generation++;
+    return updated;
   }
 
   StarDocumentModel update(int starId, String newBody) {
@@ -377,8 +432,9 @@ class InMemoryFallbackStore {
       constellationName: old.constellationName,
       posX: old.posX,
       posY: old.posY,
-      radius: isDoc ? 3.6 : 1.9,
+      radius: kUniformStarRadius,
       energy: 1.5,
+      colorRgb: old.colorRgb,
       tags: tags,
       links: links,
       connectedStars: old.connectedStars,
@@ -418,15 +474,16 @@ class InMemoryFallbackStore {
       final int base = i * kStarStride;
       starBuf[base] = d.posX;
       starBuf[base + 1] = d.posY;
-      starBuf[base + 2] = d.radius;
-      starBuf[base + 3] = d.clusterId.toDouble();
-      starBuf[base + 4] = d.id == _focusedId ? 1.75 : 0.82;
+      starBuf[base + 2] = kUniformStarRadius;
+      starBuf[base + 3] = encodeColorSlot(d.clusterId, d.colorRgb);
+      starBuf[base + 4] = d.id == _focusedId ? 1.75 : 0.96;
       labels.add(
         StarLabelItem(
           id: d.id,
           title: d.title,
           isDocument: d.isDocument,
           clusterId: d.clusterId,
+          colorRgb: d.colorRgb,
         ),
       );
     }

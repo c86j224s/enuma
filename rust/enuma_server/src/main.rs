@@ -103,6 +103,25 @@ fn json_escape(input: &str) -> String {
     escaped
 }
 
+fn parse_optional_color_param(query: &str) -> Option<u32> {
+    for kv in query.split('&') {
+        if let Some((k, v)) = kv.split_once('=') {
+            if k == "color" {
+                let trimmed = v.trim();
+                if trimmed.is_empty() || trimmed == "auto" {
+                    return None;
+                }
+                if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+                {
+                    return u32::from_str_radix(hex, 16).ok().map(|c| c & 0x00FF_FFFF);
+                }
+                return trimmed.parse::<u32>().ok().map(|c| c & 0x00FF_FFFF);
+            }
+        }
+    }
+    None
+}
+
 fn serialize_star_doc_json(d: &StarDocumentRecord) -> String {
     let tags_json: Vec<String> = d
         .tags
@@ -128,9 +147,13 @@ fn serialize_star_doc_json(d: &StarDocumentRecord) -> String {
             )
         })
         .collect();
+    let color_json = match d.color_rgb {
+        Some(rgb) => rgb.to_string(),
+        None => "null".to_string(),
+    };
 
     format!(
-        r#"{{"id":{},"title":"{}","body":"{}","char_count":{},"is_document":{},"cluster_id":{},"constellation_name":"{}","pos_x":{:.3},"pos_y":{:.3},"radius":{:.3},"energy":{:.3},"tags":[{}],"links":[{}],"connected_stars":[{}],"created_epoch_ms":{},"updated_epoch_ms":{}}}"#,
+        r#"{{"id":{},"title":"{}","body":"{}","char_count":{},"is_document":{},"cluster_id":{},"constellation_name":"{}","pos_x":{:.3},"pos_y":{:.3},"radius":{:.3},"energy":{:.3},"color_rgb":{},"tags":[{}],"links":[{}],"connected_stars":[{}],"created_epoch_ms":{},"updated_epoch_ms":{}}}"#,
         d.id,
         json_escape(&d.title),
         json_escape(&d.body),
@@ -142,6 +165,7 @@ fn serialize_star_doc_json(d: &StarDocumentRecord) -> String {
         d.pos_y,
         d.radius,
         d.energy,
+        color_json,
         tags_json.join(","),
         links_json.join(","),
         conn_json.join(","),
@@ -238,7 +262,7 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("/");
-    let path = raw_target.split('?').next().unwrap_or("/");
+    let (path, query_str) = raw_target.split_once('?').unwrap_or((raw_target, ""));
 
     if method == "OPTIONS" {
         write_response(&mut stream, "204 No Content", "text/plain", b"", "no-store");
@@ -322,12 +346,17 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                     .star_labels()
                     .iter()
                     .map(|s| {
+                        let c_json = match s.color_rgb {
+                            Some(rgb) => rgb.to_string(),
+                            None => "null".to_string(),
+                        };
                         format!(
-                            r#"{{"id":{},"title":"{}","is_document":{},"cluster_id":{}}}"#,
+                            r#"{{"id":{},"title":"{}","is_document":{},"cluster_id":{},"color_rgb":{}}}"#,
                             s.id,
                             json_escape(&s.title),
                             s.is_document,
-                            s.cluster_id
+                            s.cluster_id,
+                            c_json
                         )
                     })
                     .collect();
@@ -343,11 +372,12 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
         }
         ("POST", "/api/v1/stars") => {
             let raw_text = String::from_utf8_lossy(&body_bytes);
+            let color_opt = parse_optional_color_param(query_str);
             let result = {
                 let mut guard = global_engine()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.capture_star(&raw_text)
+                guard.capture_star(&raw_text, color_opt)
             };
             match result {
                 Ok(doc) => {
@@ -388,8 +418,72 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
             );
         }
         _ if path.starts_with("/api/v1/stars/") => {
-            let id_part = path.trim_start_matches("/api/v1/stars/");
-            let Ok(star_id) = id_part.parse::<i64>() else {
+            let suffix = path.trim_start_matches("/api/v1/stars/");
+            if let Some(id_part) = suffix.strip_suffix("/color") {
+                if method != "PUT" {
+                    write_response(
+                        &mut stream,
+                        "405 Method Not Allowed",
+                        "application/json; charset=utf-8",
+                        br#"{"error":"method not allowed"}"#,
+                        "no-store",
+                    );
+                    return;
+                }
+                let Ok(star_id) = id_part.parse::<i64>() else {
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        br#"{"error":"invalid star id"}"#,
+                        "no-store",
+                    );
+                    return;
+                };
+                let raw_color = String::from_utf8_lossy(&body_bytes);
+                let trimmed = raw_color.trim();
+                let parsed_color = if trimmed.is_empty() || trimmed == "auto" || trimmed == "null" {
+                    None
+                } else if let Some(hex) =
+                    trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).or_else(|| trimmed.strip_prefix('#'))
+                {
+                    u32::from_str_radix(hex, 16).ok().map(|c| c & 0x00FF_FFFF)
+                } else {
+                    trimmed.parse::<u32>().ok().map(|c| c & 0x00FF_FFFF)
+                };
+
+                let res = {
+                    let mut guard = global_engine()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.set_star_color(star_id, parsed_color)
+                };
+                match res {
+                    Ok(doc) => {
+                        let json = serialize_star_doc_json(&doc);
+                        write_response(
+                            &mut stream,
+                            "200 OK",
+                            "application/json; charset=utf-8",
+                            json.as_bytes(),
+                            "no-store",
+                        );
+                    }
+                    Err(err) => {
+                        let json = format!(r#"{{"error":"{}"}}"#, json_escape(&err));
+                        write_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            "application/json; charset=utf-8",
+                            json.as_bytes(),
+                            "no-store",
+                        );
+                    }
+                }
+                return;
+            }
+
+            let Ok(star_id) = suffix.parse::<i64>() else {
                 write_response(
                     &mut stream,
                     "400 Bad Request",
@@ -646,5 +740,6 @@ mod tests {
 
         let parsed = parse_explicit_addrs("127.0.0.1:8797, 100.102.24.81:8797").expect("valid");
         assert_eq!(parsed.len(), 2);
+        assert_eq!(parse_optional_color_param("color=0x38BDF8"), Some(0x38BDF8));
     }
 }

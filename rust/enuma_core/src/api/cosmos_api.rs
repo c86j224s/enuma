@@ -17,6 +17,7 @@ pub struct StarLabelDto {
     pub title: String,
     pub is_document: bool,
     pub cluster_id: u32,
+    pub color_rgb: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +42,7 @@ pub struct StarDocumentDto {
     pub pos_y: f32,
     pub radius: f32,
     pub energy: f32,
+    pub color_rgb: Option<u32>,
     pub tags: Vec<String>,
     pub links: Vec<String>,
     pub connected_stars: Vec<ConnectedStarDto>,
@@ -99,6 +101,7 @@ fn map_doc(d: StarDocumentRecord) -> StarDocumentDto {
         pos_y: d.pos_y,
         radius: d.radius,
         energy: d.energy,
+        color_rgb: d.color_rgb,
         tags: d.tags,
         links: d.links,
         connected_stars: d.connected_stars.into_iter().map(map_connected).collect(),
@@ -112,7 +115,6 @@ pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
 }
 
-/// Initializes the SQLite WAL + FTS5 cosmos engine (`db_path = None` uses default user data path).
 #[flutter_rust_bridge::frb(sync)]
 pub fn init_cosmos(db_path: Option<String>) -> Result<TelemetryDto, String> {
     if let Some(ref raw_path) = db_path {
@@ -212,16 +214,25 @@ pub fn get_star_labels() -> Vec<StarLabelDto> {
             title: s.title.clone(),
             is_document: s.is_document,
             cluster_id: s.cluster_id,
+            color_rgb: s.color_rgb,
         })
         .collect()
 }
 
 #[flutter_rust_bridge::frb(sync)]
-pub fn capture_star(raw_input: String) -> Result<StarDocumentDto, String> {
+pub fn capture_star(raw_input: String, color_rgb: Option<u32>) -> Result<StarDocumentDto, String> {
     let mut guard = global_engine()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.capture_star(&raw_input).map(map_doc)
+    guard.capture_star(&raw_input, color_rgb).map(map_doc)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_star_color(star_id: i64, color_rgb: Option<u32>) -> Result<StarDocumentDto, String> {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.set_star_color(star_id, color_rgb).map(map_doc)
 }
 
 #[flutter_rust_bridge::frb(sync)]

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -8,8 +9,16 @@ import '../theme/enuma_tokens.dart';
 import 'camera_2d.dart';
 import 'star_atlas_baker.dart';
 
-/// Pre-allocated scratch buffers + cached `TextPainter`s (using bundled JetBrainsMono + IBMPlexSansKR)
-/// reused across frames to guarantee zero GC churn and crisp Korean glyphs on both Impeller & CanvasKit.
+/// Computes the uniform screen-space sprite box diameter for all sphere+ring nodes.
+double computeUniformNodeSpriteDiameter(double zoom, int starCount) {
+  if (starCount > 500) {
+    return (46.0 * zoom).clamp(14.0, 96.0);
+  }
+  return (78.0 * zoom).clamp(46.0, 118.0);
+}
+
+/// Pre-allocated scratch buffers + flat per-node 3D gyroscopic ring rotation arrays
+/// + cached `TextPainter`s (bundled JetBrainsMono + IBMPlexSansKR).
 class CosmosRenderScratch {
   int _capacity = 0;
   Float32List rstTransforms = Float32List(0);
@@ -17,17 +26,214 @@ class CosmosRenderScratch {
   Int32List colors = Int32List(0);
   int lastVisibleStars = 0;
 
+  // Per-node 3D ring orientation state (zero per-frame heap allocations)
+  Float32List _baseNx = Float32List(0);
+  Float32List _baseNy = Float32List(0);
+  Float32List _baseNz = Float32List(0);
+  Float32List _axisX = Float32List(0);
+  Float32List _axisY = Float32List(0);
+  Float32List _axisZ = Float32List(0);
+  Float32List _totalAngle = Float32List(0);
+  Float32List _segStartSec = Float32List(0);
+  Float32List _moveDurSec = Float32List(0);
+  Float32List _holdDurSec = Float32List(0);
+  Uint32List _rngState = Uint32List(0);
+
   final Map<String, TextPainter> _constellationLabels = <String, TextPainter>{};
   final Map<String, TextPainter> _starLabels = <String, TextPainter>{};
+
+  static int _xorshift32(int state) {
+    int x = state & 0xFFFFFFFF;
+    if (x == 0) {
+      x = 0x9E3779B9;
+    }
+    x ^= (x << 13) & 0xFFFFFFFF;
+    x ^= (x >>> 17);
+    x ^= (x << 5) & 0xFFFFFFFF;
+    return x & 0xFFFFFFFF;
+  }
 
   void ensureCapacity(int starCount) {
     if (starCount <= _capacity) {
       return;
     }
+    final int prevCap = _capacity;
     _capacity = starCount;
     rstTransforms = Float32List(starCount * 4);
     rects = Float32List(starCount * 4);
     colors = Int32List(starCount);
+
+    final Float32List nextBaseNx = Float32List(starCount);
+    final Float32List nextBaseNy = Float32List(starCount);
+    final Float32List nextBaseNz = Float32List(starCount);
+    final Float32List nextAxisX = Float32List(starCount);
+    final Float32List nextAxisY = Float32List(starCount);
+    final Float32List nextAxisZ = Float32List(starCount);
+    final Float32List nextAngle = Float32List(starCount);
+    final Float32List nextStart = Float32List(starCount);
+    final Float32List nextMove = Float32List(starCount);
+    final Float32List nextHold = Float32List(starCount);
+    final Uint32List nextRng = Uint32List(starCount);
+
+    if (prevCap > 0) {
+      nextBaseNx.setRange(0, prevCap, _baseNx);
+      nextBaseNy.setRange(0, prevCap, _baseNy);
+      nextBaseNz.setRange(0, prevCap, _baseNz);
+      nextAxisX.setRange(0, prevCap, _axisX);
+      nextAxisY.setRange(0, prevCap, _axisY);
+      nextAxisZ.setRange(0, prevCap, _axisZ);
+      nextAngle.setRange(0, prevCap, _totalAngle);
+      nextStart.setRange(0, prevCap, _segStartSec);
+      nextMove.setRange(0, prevCap, _moveDurSec);
+      nextHold.setRange(0, prevCap, _holdDurSec);
+      nextRng.setRange(0, prevCap, _rngState);
+    }
+
+    _baseNx = nextBaseNx;
+    _baseNy = nextBaseNy;
+    _baseNz = nextBaseNz;
+    _axisX = nextAxisX;
+    _axisY = nextAxisY;
+    _axisZ = nextAxisZ;
+    _totalAngle = nextAngle;
+    _segStartSec = nextStart;
+    _moveDurSec = nextMove;
+    _holdDurSec = nextHold;
+    _rngState = nextRng;
+
+    for (int i = prevCap; i < starCount; i++) {
+      int s = _xorshift32(0xE40A1229 ^ ((i + 1) * 2654435761));
+      final double u1 = (s & 0xFFFF) / 65535.0;
+      s = _xorshift32(s);
+      final double u2 = (s & 0xFFFF) / 65535.0;
+      final double z = u1 * 1.5 - 0.75; // tilted initial 3D ring orientation
+      final double phi = u2 * math.pi * 2.0;
+      final double rxy = math.sqrt(math.max(0.0, 1.0 - z * z));
+
+      _baseNx[i] = rxy * math.cos(phi);
+      _baseNy[i] = rxy * math.sin(phi);
+      _baseNz[i] = z;
+      _rngState[i] = s;
+      _scheduleNextRotationSegment(i, 0.0, staggerInitial: true);
+    }
+  }
+
+  static (double, double, double) _rodriguesRotate(
+    double vx,
+    double vy,
+    double vz,
+    double kx,
+    double ky,
+    double kz,
+    double theta,
+  ) {
+    final double c = math.cos(theta);
+    final double s = math.sin(theta);
+    final double dot = kx * vx + ky * vy + kz * vz;
+    final double cx = ky * vz - kz * vy;
+    final double cy = kz * vx - kx * vz;
+    final double cz = kx * vy - ky * vx;
+
+    double rx = vx * c + cx * s + kx * dot * (1.0 - c);
+    double ry = vy * c + cy * s + ky * dot * (1.0 - c);
+    double rz = vz * c + cz * s + kz * dot * (1.0 - c);
+    final double norm = math.sqrt(rx * rx + ry * ry + rz * rz);
+    if (norm > 1e-6) {
+      rx /= norm;
+      ry /= norm;
+      rz /= norm;
+    }
+    return (rx, ry, rz);
+  }
+
+  void _scheduleNextRotationSegment(
+    int i,
+    double nowSec, {
+    bool staggerInitial = false,
+  }) {
+    int s = _xorshift32(_rngState[i]);
+    final int mode = s % 5; // 0,1 = Up/Down Pitch | 2,3 = Left/Right Yaw | 4 = Diagonal Gimbal
+    s = _xorshift32(s);
+    final double jitter = ((s & 0xFFFF) / 65535.0 - 0.5) * 0.28;
+
+    double ax;
+    double ay;
+    double az;
+    if (mode <= 1) {
+      // Up / Down vertical pitch rotation around horizontal X-axis
+      ax = 1.0;
+      ay = jitter;
+      az = jitter * 0.4;
+    } else if (mode <= 3) {
+      // Left / Right horizontal yaw rotation around vertical Y-axis
+      ax = jitter;
+      ay = 1.0;
+      az = jitter * 0.4;
+    } else {
+      // Smooth diagonal 3D gimbal precession
+      ax = 0.72;
+      ay = jitter >= 0 ? 0.68 : -0.68;
+      az = jitter;
+    }
+    final double anorm = math.sqrt(ax * ax + ay * ay + az * az);
+    _axisX[i] = ax / anorm;
+    _axisY[i] = ay / anorm;
+    _axisZ[i] = az / anorm;
+
+    s = _xorshift32(s);
+    final double dir = (s & 1) == 0 ? 1.0 : -1.0;
+    final double mag = 1.25 + ((s >>> 1) & 0xFFFF) / 65535.0 * 1.65; // ~72 deg..166 deg
+    _totalAngle[i] = dir * mag;
+
+    s = _xorshift32(s);
+    final double moveDur = 1.9 + (s & 0xFFFF) / 65535.0 * 1.9; // 1.9s .. 3.8s smooth rotation
+    s = _xorshift32(s);
+    final double holdDur = 0.45 + (s & 0xFFFF) / 65535.0 * 1.35; // 0.45s .. 1.8s gentle interval pause
+
+    if (staggerInitial) {
+      s = _xorshift32(s);
+      final double phaseOffset = ((s & 0xFFFF) / 65535.0) * (moveDur + holdDur);
+      _segStartSec[i] = nowSec - phaseOffset;
+    } else {
+      _segStartSec[i] = nowSec;
+    }
+    _moveDurSec[i] = moveDur;
+    _holdDurSec[i] = holdDur;
+    _rngState[i] = s;
+  }
+
+  /// Evaluates current 3D ring normal `(nx, ny, nz)` at `elapsedSec` for node `i`.
+  (double, double, double) sampleRingNormal(int i, double elapsedSec) {
+    final double segEnd = _segStartSec[i] + _moveDurSec[i] + _holdDurSec[i];
+    if (elapsedSec >= segEnd) {
+      final (double nx, double ny, double nz) = _rodriguesRotate(
+        _baseNx[i],
+        _baseNy[i],
+        _baseNz[i],
+        _axisX[i],
+        _axisY[i],
+        _axisZ[i],
+        _totalAngle[i],
+      );
+      _baseNx[i] = nx;
+      _baseNy[i] = ny;
+      _baseNz[i] = nz;
+      _scheduleNextRotationSegment(i, elapsedSec);
+    }
+
+    final double localT =
+        ((elapsedSec - _segStartSec[i]) / _moveDurSec[i]).clamp(0.0, 1.0);
+    // Smooth cubic ease-in-out
+    final double eased = localT * localT * (3.0 - 2.0 * localT);
+    return _rodriguesRotate(
+      _baseNx[i],
+      _baseNy[i],
+      _baseNz[i],
+      _axisX[i],
+      _axisY[i],
+      _axisZ[i],
+      _totalAngle[i] * eased,
+    );
   }
 
   TextPainter getConstellationLabel(ConstellationItem item) {
@@ -37,7 +243,7 @@ class CosmosRenderScratch {
         _constellationLabels.clear();
       }
       final Color color =
-          EnumaTokens.constellationColor(item.id, alpha: 0xCC);
+          EnumaTokens.constellationColor(item.id, alpha: 0xD8);
       final TextPainter tp = TextPainter(
         text: TextSpan(
           text: '◈ ${item.name} (${item.starCount})',
@@ -45,7 +251,8 @@ class CosmosRenderScratch {
             color: color,
             fontFamily: EnumaTokens.monoFont,
             fontFamilyFallback: EnumaTokens.monoFallback,
-            fontSize: 12.0,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
             letterSpacing: 0.4,
           ),
         ),
@@ -65,9 +272,7 @@ class CosmosRenderScratch {
       }
       final Color textColor = highlighted
           ? EnumaTokens.starGold
-          : (item.isDocument
-              ? const Color(0xE6E2E8F0)
-              : const Color(0xB8CBD5E1));
+          : const Color(0xF0E2E8F0);
       final String prefix = item.isDocument ? '◆ ' : '';
       final TextPainter tp = TextPainter(
         text: TextSpan(
@@ -76,30 +281,32 @@ class CosmosRenderScratch {
             color: textColor,
             fontFamily: EnumaTokens.monoFont,
             fontFamilyFallback: EnumaTokens.monoFallback,
-            fontSize: highlighted ? 12.5 : 11.5,
-            fontWeight: highlighted ? FontWeight.w600 : FontWeight.w400,
+            fontSize: highlighted ? 13.0 : 12.0,
+            fontWeight: highlighted ? FontWeight.w600 : FontWeight.w500,
           ),
         ),
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
-      )..layout(maxWidth: 230.0);
+      )..layout(maxWidth: 240.0);
       return tp;
     });
   }
 }
 
 /// Guardrail #2: Single-pass GPU renderer (`Canvas.drawRawAtlas` + `Canvas.drawRawPoints` + GLSL Shader).
-/// Zero Flutter Widgets are ever created for individual Stars or Synapses.
+/// Zero Flutter Widgets are ever created for individual Sphere+Ring nodes or Synapses.
 class CosmosCustomPainter extends CustomPainter {
   final CosmosFrameView frame;
   final Camera2D camera;
   final CosmosShaderAssets? shaders;
   final CosmosRenderScratch scratch;
+  final double elapsedSeconds;
   final int repaintEpoch;
 
   static const double _tile = CosmosShaderAssets.tileSize;
   static const double _halfTile = _tile * 0.5;
+  static const int _gridCount = CosmosShaderAssets.gridCount;
   static const int _maxVisibleStarLabels = 64;
 
   CosmosCustomPainter({
@@ -107,6 +314,7 @@ class CosmosCustomPainter extends CustomPainter {
     required this.camera,
     required this.shaders,
     required this.scratch,
+    required this.elapsedSeconds,
     required this.repaintEpoch,
   });
 
@@ -142,10 +350,10 @@ class CosmosCustomPainter extends CustomPainter {
       canvas.scale(zoom, zoom);
 
       if (frame.edgeBuffer.isNotEmpty) {
-        final int synapseAlpha = (zoom * 72.0).round().clamp(24, 68);
+        final int synapseAlpha = (zoom * 95.0).round().clamp(38, 92);
         final Paint synapsePaint = Paint()
           ..color = Color.fromARGB(synapseAlpha, 148, 163, 184)
-          ..strokeWidth = 1.0 / zoom
+          ..strokeWidth = 1.15 / zoom
           ..style = PaintingStyle.stroke;
         canvas.drawRawPoints(
           ui.PointMode.lines,
@@ -156,8 +364,8 @@ class CosmosCustomPainter extends CustomPainter {
 
       if (frame.pulseEdgeBuffer.isNotEmpty) {
         final Paint pulsePaint = Paint()
-          ..color = const Color(0xCCF59E0B)
-          ..strokeWidth = 1.65 / zoom
+          ..color = const Color(0xE6F59E0B)
+          ..strokeWidth = 1.9 / zoom
           ..style = PaintingStyle.stroke;
         canvas.drawRawPoints(
           ui.PointMode.lines,
@@ -169,10 +377,13 @@ class CosmosCustomPainter extends CustomPainter {
       canvas.restore();
     }
 
-    // Pass 2: Stars — single Canvas.drawRawAtlas instanced GPU batch
+    // Pass 2: Uniform 3D Spheres + 3D Gyroscopic Rotating Rings (`Canvas.drawRawAtlas`)
     final ui.Image? atlas = shaders?.starAtlas;
     final List<int> labelCandidates = <int>[];
     final int? focusedId = frame.focusedStarId;
+    final double uniformDiameter =
+        computeUniformNodeSpriteDiameter(zoom, frame.starCount);
+    final double baseScale = uniformDiameter / _tile;
 
     if (atlas != null && frame.starCount > 0) {
       scratch.ensureCapacity(frame.starCount);
@@ -183,14 +394,13 @@ class CosmosCustomPainter extends CustomPainter {
       final List<StarLabelItem> labels = frame.starLabels;
 
       final Rect worldBounds =
-          camera.visibleWorldRect(size, screenMargin: 56.0);
+          camera.visibleWorldRect(size, screenMargin: 84.0);
       final double minX = worldBounds.left;
       final double maxX = worldBounds.right;
       final double minY = worldBounds.top;
       final double maxY = worldBounds.bottom;
 
-      final bool drawStarText =
-          zoom >= 0.56 || frame.starCount <= 48;
+      final bool drawStarText = zoom >= 0.45 || frame.starCount <= 64;
 
       int visible = 0;
       final int total = frame.starCount;
@@ -205,8 +415,7 @@ class CosmosCustomPainter extends CustomPainter {
           continue;
         }
 
-        final double radius = stars[base + 2];
-        final int clusterId = stars[base + 3].toInt();
+        final double colorSlot = stars[base + 3];
         final double energy = stars[base + 4];
 
         final double sx = cx + wx * zoom;
@@ -214,35 +423,38 @@ class CosmosCustomPainter extends CustomPainter {
 
         final bool isFocused =
             focusedId != null && i < labels.length && labels[i].id == focusedId;
-        final double sizeBoost = isFocused ? 1.35 : 1.0;
-        final double spriteDiameter =
-            (radius * zoom * 9.0 * sizeBoost).clamp(4.4, 64.0);
-        final double scos = spriteDiameter / _tile;
+
+        // Sample smooth 3D ring orientation `(nx, ny, nz)`
+        final (double nx, double ny, double nz) =
+            scratch.sampleRingNormal(i, elapsedSeconds);
+        final int tileId =
+            (((nz.clamp(-1.0, 1.0) + 1.0) * 0.5) * 63.0).round().clamp(0, 63);
+        final double psi = (nx * nx + ny * ny) > 1e-6
+            ? (math.atan2(ny, nx) - math.pi * 0.5)
+            : 0.0;
+
+        // All spheres keep identical uniform scale
+        final double scos = baseScale * math.cos(psi);
+        final double ssin = baseScale * math.sin(psi);
 
         final int rOff = visible * 4;
         rst[rOff] = scos;
-        rst[rOff + 1] = 0.0;
-        rst[rOff + 2] = sx - scos * _halfTile;
-        rst[rOff + 3] = sy - scos * _halfTile;
+        rst[rOff + 1] = ssin;
+        rst[rOff + 2] = sx - (scos * _halfTile - ssin * _halfTile);
+        rst[rOff + 3] = sy - (ssin * _halfTile + scos * _halfTile);
 
-        double u0 = 0.0;
-        double v0 = 0.0;
-        if (spriteDiameter < 5.2 && !isFocused) {
-          u0 = _tile;
-          v0 = _tile;
-        } else if (isFocused || radius >= 4.2) {
-          u0 = 0.0;
-          v0 = _tile;
-        } else if (radius >= 2.75) {
-          u0 = _tile;
-          v0 = 0.0;
-        }
+        final double u0 = (tileId % _gridCount) * _tile;
+        final double v0 = (tileId ~/ _gridCount) * _tile;
         rects[rOff] = u0;
         rects[rOff + 1] = v0;
         rects[rOff + 2] = u0 + _tile;
         rects[rOff + 3] = v0 + _tile;
 
-        colors[visible] = EnumaTokens.packModulateColor(clusterId, energy);
+        colors[visible] = EnumaTokens.packSphereModulateColor(
+          colorSlot,
+          energy,
+          isFocused: isFocused,
+        );
         visible++;
 
         if (i < labels.length &&
@@ -262,8 +474,8 @@ class CosmosCustomPainter extends CustomPainter {
         final Int32List colorView = Int32List.sublistView(colors, 0, visible);
 
         final Paint atlasPaint = Paint()
-          ..blendMode = BlendMode.plus
-          ..filterQuality = FilterQuality.low;
+          ..blendMode = BlendMode.srcOver
+          ..filterQuality = FilterQuality.medium;
 
         canvas.drawRawAtlas(
           atlas,
@@ -277,8 +489,27 @@ class CosmosCustomPainter extends CustomPainter {
       }
     }
 
-    // Pass 3A: LOD Constellation Headers (visible in Macro / Meso view)
-    if (zoom < 1.10 && frame.constellations.isNotEmpty) {
+    // Subtle crisp selection reticle ring around focused node
+    if (focusedId != null && frame.starLabels.isNotEmpty) {
+      final int idx =
+          frame.starLabels.indexWhere((StarLabelItem s) => s.id == focusedId);
+      if (idx >= 0 && idx < frame.starCount) {
+        final int base = idx * kStarStride;
+        final double sx = cx + frame.starBuffer[base] * zoom;
+        final double sy = cy + frame.starBuffer[base + 1] * zoom;
+        canvas.drawCircle(
+          Offset(sx, sy),
+          uniformDiameter * 0.46,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.0
+            ..color = const Color(0x88FDE68A),
+        );
+      }
+    }
+
+    // Pass 3A: LOD Constellation Headers
+    if (zoom < 1.05 && frame.constellations.isNotEmpty) {
       for (final ConstellationItem c in frame.constellations) {
         if (c.starCount == 0) {
           continue;
@@ -292,14 +523,18 @@ class CosmosCustomPainter extends CustomPainter {
           continue;
         }
         final TextPainter tp = scratch.getConstellationLabel(c);
-        tp.paint(canvas, Offset(sx - tp.width * 0.5, sy - 32.0));
+        tp.paint(
+          canvas,
+          Offset(sx - tp.width * 0.5, sy - uniformDiameter * 0.58 - 18.0),
+        );
       }
     }
 
-    // Pass 3B: LOD Frustum-Culled Star Title Labels (bundled Korean + Mono fonts)
+    // Pass 3B: LOD Frustum-Culled Node Title Labels
     if (labelCandidates.isNotEmpty) {
       final Float32List stars = frame.starBuffer;
       final List<StarLabelItem> labels = frame.starLabels;
+      final double labelOffsetX = uniformDiameter * 0.42 + 4.0;
       for (final int idx in labelCandidates) {
         final StarLabelItem item = labels[idx];
         final int base = idx * kStarStride;
@@ -309,7 +544,7 @@ class CosmosCustomPainter extends CustomPainter {
 
         final TextPainter tp =
             scratch.getStarTitleLabel(item, highlighted: isFocused);
-        tp.paint(canvas, Offset(sx + 8.0, sy - tp.height * 0.5));
+        tp.paint(canvas, Offset(sx + labelOffsetX, sy - tp.height * 0.5));
       }
     }
   }

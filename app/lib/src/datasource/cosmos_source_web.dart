@@ -50,7 +50,8 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
     final int edgeCount = header.getUint32(12, Endian.little);
     final int generation = header.getUint64(16, Endian.little);
     final int tickMicros = header.getUint32(24, Endian.little);
-    final int queryMicros = version >= 2 ? header.getUint32(28, Endian.little) : 0;
+    final int queryMicros =
+        version >= 2 ? header.getUint32(28, Endian.little) : 0;
     final int pulseEdgeCount =
         version >= 2 ? header.getUint32(32, Endian.little) : 0;
 
@@ -101,11 +102,13 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
       labels = list
           .map((dynamic e) {
             final Map<String, dynamic> m = e as Map<String, dynamic>;
+            final num? rawColor = m['color_rgb'] as num?;
             return StarLabelItem(
               id: (m['id'] as num).toInt(),
               title: m['title'] as String,
               isDocument: m['is_document'] as bool,
               clusterId: (m['cluster_id'] as num).toInt(),
+              colorRgb: rawColor?.toInt(),
             );
           })
           .toList(growable: false);
@@ -156,31 +159,66 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
           i < current.starLabels.length ? current.starLabels[i].id : -1;
       if (starId == _focusedStarId) {
         current.starBuffer[idx] =
-            1.35 + (math.sin(phase * 3.2).abs() * 0.45);
+            1.40 + (math.sin(phase * 3.2).abs() * 0.45);
       } else {
         final double delta = math.sin(i * 0.37 + phase) * 0.008;
         current.starBuffer[idx] =
-            (current.starBuffer[idx] + delta).clamp(0.42, 1.15);
+            (current.starBuffer[idx] + delta).clamp(0.85, 1.15);
       }
     }
     return current;
   }
 
   @override
-  Future<(CosmosFrameView, StarDocumentModel)> captureStar(String rawInput) async {
+  Future<(CosmosFrameView, StarDocumentModel)> captureStar(
+    String rawInput, {
+    int? colorRgb,
+  }) async {
     if (_offlineFallback != null) {
-      final StarDocumentModel doc = _offlineFallback!.capture(rawInput);
+      final StarDocumentModel doc =
+          _offlineFallback!.capture(rawInput, colorRgb: colorRgb);
       _frame = _offlineFallback!.buildFrame();
       return (_frame!, doc);
     }
 
+    final String url = colorRgb != null
+        ? '/api/v1/stars?color=$colorRgb'
+        : '/api/v1/stars';
     final _JSResponse resp = await _jsFetch(
-      '/api/v1/stars'.toJS,
+      url.toJS,
       _JSRequestInit(method: 'POST'.toJS, body: rawInput.toJS),
     ).toDart;
     final String bodyText = (await resp.text().toDart).toDart;
     if (!resp.ok) {
       throw StateError('Capture failed: $bodyText');
+    }
+    final StarDocumentModel doc =
+        StarDocumentModel.fromJson(jsonDecode(bodyText) as Map<String, dynamic>);
+    _focusedStarId = doc.id;
+    final CosmosFrameView refreshed = await _fetchBinaryTopology();
+    return (refreshed, doc);
+  }
+
+  @override
+  Future<(CosmosFrameView, StarDocumentModel)> setStarColor(
+    int starId,
+    int? colorRgb,
+  ) async {
+    if (_offlineFallback != null) {
+      final StarDocumentModel doc =
+          _offlineFallback!.setColor(starId, colorRgb);
+      _frame = _offlineFallback!.buildFrame();
+      return (_frame!, doc);
+    }
+
+    final String bodyStr = colorRgb == null ? 'auto' : colorRgb.toString();
+    final _JSResponse resp = await _jsFetch(
+      '/api/v1/stars/$starId/color'.toJS,
+      _JSRequestInit(method: 'PUT'.toJS, body: bodyStr.toJS),
+    ).toDart;
+    final String bodyText = (await resp.text().toDart).toDart;
+    if (!resp.ok) {
+      throw StateError('Set color failed: $bodyText');
     }
     final StarDocumentModel doc =
         StarDocumentModel.fromJson(jsonDecode(bodyText) as Map<String, dynamic>);

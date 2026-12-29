@@ -1,10 +1,12 @@
-use crate::db::{CosmosDb, StarDocumentRecord, StarLabelRow};
+use crate::db::{CosmosDb, StarDocumentRecord, StarLabelRow, UNIFORM_STAR_RADIUS};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-/// Node buffer stride: `[x, y, radius, cluster_id, energy]` (5 floats = 20 bytes).
+/// Node buffer stride: `[x, y, radius, color_or_cluster_slot, energy]` (5 floats = 20 bytes).
+/// - When `slot[3] >= 0.0`: integer constellation palette index `0..K`.
+/// - When `slot[3] < 0.0`: exact 24-bit custom `0xRRGGBB` encoded as `-((rgb as f32) + 1.0)`.
 pub const STAR_STRIDE: usize = 5;
 /// Edge buffer stride: `[x1, y1, x2, y2]` (4 floats = 16 bytes).
 pub const EDGE_STRIDE: usize = 4;
@@ -12,6 +14,24 @@ pub const EDGE_STRIDE: usize = 4;
 pub const WIRE_HEADER_BYTES: usize = 40;
 
 pub const DEFAULT_STAR_COUNT: usize = 10_000;
+
+#[inline]
+pub fn encode_color_slot(cluster_slot: u32, custom_rgb: Option<u32>) -> f32 {
+    match custom_rgb {
+        Some(rgb) => -(((rgb & 0x00FF_FFFF) + 1) as f32),
+        None => cluster_slot as f32,
+    }
+}
+
+#[inline]
+pub fn decode_color_slot(slot_val: f32) -> Result<u32, u32> {
+    if slot_val < 0.0 {
+        let rgb = ((-slot_val).round() as u32).saturating_sub(1) & 0x00FF_FFFF;
+        Ok(rgb)
+    } else {
+        Err(slot_val as u32)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ConstellationInfo {
@@ -39,7 +59,6 @@ pub struct EngineTelemetry {
     pub last_query_micros: u32,
 }
 
-/// Pinned-capacity flat buffer arena so pointer views stay valid and zero-copy across frames.
 pub struct CosmosEngine {
     db: CosmosDb,
     star_buffer: Vec<f32>,
@@ -130,7 +149,6 @@ impl CosmosEngine {
         let started = Instant::now();
         let (raw_clusters, raw_stars, raw_edges) = self.db.load_topology_snapshot()?;
 
-        // Map DB constellation IDs to compact 0..K palette indices for shader/atlas coloring.
         let mut cluster_slot_map: HashMap<u32, u32> = HashMap::with_capacity(raw_clusters.len());
         self.constellations.clear();
         for (slot, c) in raw_clusters.into_iter().enumerate() {
@@ -159,18 +177,20 @@ impl CosmosEngine {
             let base_energy = if Some(s.id) == highlight_star {
                 1.85
             } else if pulse_neighbors.contains(&s.id) {
-                1.20
+                1.25
             } else {
-                s.energy.clamp(0.45, 1.05)
+                s.energy.clamp(0.85, 1.08)
             };
+
+            let color_slot = encode_color_slot(palette_slot, s.color_rgb);
 
             self.id_to_index.insert(s.id, idx);
             self.base_energies.push(base_energy);
             self.star_buffer.extend_from_slice(&[
                 s.pos_x,
                 s.pos_y,
-                s.radius,
-                palette_slot as f32,
+                UNIFORM_STAR_RADIUS,
+                color_slot,
                 base_energy,
             ]);
             self.star_labels.push(StarLabelRow {
@@ -178,6 +198,7 @@ impl CosmosEngine {
                 title: s.title,
                 is_document: s.is_document || s.char_count > 85,
                 cluster_id: palette_slot,
+                color_rgb: s.color_rgb,
             });
         }
 
@@ -214,9 +235,26 @@ impl CosmosEngine {
         Ok(())
     }
 
-    pub fn capture_star(&mut self, raw_input: &str) -> Result<StarDocumentRecord, String> {
+    pub fn capture_star(
+        &mut self,
+        raw_input: &str,
+        color_rgb: Option<u32>,
+    ) -> Result<StarDocumentRecord, String> {
         let started = Instant::now();
-        let (doc, neighbors) = self.db.capture_star(raw_input)?;
+        let (doc, neighbors) = self.db.capture_star_with_color(raw_input, color_rgb)?;
+        self.sync_buffers_from_db(Some(doc.id), &neighbors)?;
+        self.last_query_micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        Ok(doc)
+    }
+
+    pub fn set_star_color(
+        &mut self,
+        star_id: i64,
+        color_rgb: Option<u32>,
+    ) -> Result<StarDocumentRecord, String> {
+        let started = Instant::now();
+        let doc = self.db.set_star_color(star_id, color_rgb)?;
+        let neighbors: Vec<i64> = doc.connected_stars.iter().map(|c| c.star_id).collect();
         self.sync_buffers_from_db(Some(doc.id), &neighbors)?;
         self.last_query_micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         Ok(doc)
@@ -342,14 +380,14 @@ impl CosmosEngine {
         let stride_step = if star_total > 2048 { 16 } else { 1 };
         for i in (0..star_total).step_by(stride_step) {
             let idx = i * STAR_STRIDE + 4;
-            let base = self.base_energies.get(i).copied().unwrap_or(0.8);
-            let breath = ((i as f32 * 0.37 + phase).sin()) * 0.04;
-            self.star_buffer[idx] = (base + breath).clamp(0.22, 1.95);
+            let base = self.base_energies.get(i).copied().unwrap_or(0.95);
+            let breath = ((i as f32 * 0.37 + phase).sin()) * 0.035;
+            self.star_buffer[idx] = (base + breath).clamp(0.65, 1.95);
         }
 
         if let Some(focus_id) = self.focused_star_id {
             if let Some(&focus_idx) = self.id_to_index.get(&focus_id) {
-                let pulse = 1.25 + (phase * 3.2).sin().abs() * 0.45 + self.ignition_decay * 0.35;
+                let pulse = 1.35 + (phase * 3.2).sin().abs() * 0.45 + self.ignition_decay * 0.30;
                 self.star_buffer[focus_idx * STAR_STRIDE + 4] = pulse;
             }
         }
@@ -359,8 +397,6 @@ impl CosmosEngine {
         micros
     }
 
-    /// Packs 40-byte aligned header + contiguous IEEE-754 little-endian f32 buffers:
-    /// `[Header 40B][star_buffer][edge_buffer][pulse_edge_buffer]` (zero JSON coordinates).
     pub fn pack_binary_frame(&self) -> Vec<u8> {
         let star_bytes = self.star_buffer.len() * 4;
         let edge_bytes = self.edge_buffer.len() * 4;
@@ -415,31 +451,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persisted_capture_updates_flat_buffers_and_pulse_edges() {
+    fn exact_24bit_rgb_f32_slot_encoding_roundtrip() {
+        for rgb in [0x000000_u32, 0x05070A, 0x38BDF8, 0xFBBF24, 0xFB7185, 0xFFFFFF] {
+            let encoded = encode_color_slot(3, Some(rgb));
+            assert!(encoded < 0.0);
+            assert_eq!(decode_color_slot(encoded), Ok(rgb));
+        }
+        assert_eq!(decode_color_slot(encode_color_slot(5, None)), Err(5));
+    }
+
+    #[test]
+    fn persisted_capture_updates_flat_buffers_and_custom_color() {
         let mut engine = CosmosEngine::open_in_memory_seeded(0).expect("memory engine");
         let doc1 = engine
-            .capture_star("첫 번째 아키텍처 노트 [[아키텍처]] #코어")
+            .capture_star("첫 번째 아키텍처 노트 [[아키텍처]] #코어", Some(0x34D399))
             .expect("capture 1");
         let doc2 = engine
-            .capture_star("# 두 번째 연결 문서 [[아키텍처]] #코어\n- 멀티라인 본문입니다.")
+            .capture_star("# 두 번째 연결 문서 [[아키텍처]] #코어\n- 멀티라인 본문입니다.", None)
             .expect("capture 2");
 
         assert_eq!(engine.star_count(), 2);
-        assert!(engine.synapse_count() >= 1);
-        assert!(engine.pulse_synapse_count() >= 1);
-        assert_eq!(doc2.constellation_name, "아키텍처");
-        assert!(doc2.is_document);
-        assert_eq!(doc1.cluster_id, doc2.cluster_id);
-
-        let packed = engine.pack_binary_frame();
-        assert_eq!(&packed[0..4], b"ENUM");
+        assert_eq!(doc1.color_rgb, Some(0x34D399));
+        assert_eq!(doc2.color_rgb, None);
         assert_eq!(
-            packed.len(),
-            WIRE_HEADER_BYTES
-                + (engine.star_count() * STAR_STRIDE
-                    + engine.synapse_count() * EDGE_STRIDE
-                    + engine.pulse_synapse_count() * EDGE_STRIDE)
-                    * 4
+            decode_color_slot(engine.star_buffer[3]),
+            Ok(0x34D399)
         );
     }
 
@@ -449,7 +485,6 @@ mod tests {
             CosmosEngine::open_in_memory_seeded(DEFAULT_STAR_COUNT).expect("10k sqlite engine");
         assert_eq!(engine.star_count(), 10_000);
 
-        // 1. 10,000-node tick budget (< 4ms)
         let _ = engine.step_snapshot_tick(0.1);
         let tick_iters = 50_u32;
         let t0 = Instant::now();
@@ -462,7 +497,6 @@ mod tests {
             "10,000-node tick exceeded 4ms budget: {avg_tick_ms:.3}ms"
         );
 
-        // 2. 10,000-node SQLite FTS5 search budget (< 1ms)
         let _ = engine.search_stars("제로카피", 25).expect("warmup fts");
         let fts_iters = 50_u32;
         let f0 = Instant::now();

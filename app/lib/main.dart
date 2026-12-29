@@ -55,7 +55,7 @@ class CosmosViewportPage extends StatefulWidget {
 class _CosmosViewportPageState extends State<CosmosViewportPage>
     with SingleTickerProviderStateMixin {
   late final CosmosDataSource _dataSource;
-  final Camera2D _camera = Camera2D(zoom: 0.72);
+  final Camera2D _camera = Camera2D(zoom: 0.68);
   final CosmosRenderScratch _scratch = CosmosRenderScratch();
   final FocusNode _navFocus = FocusNode();
   final FocusNode _captureFocus = FocusNode();
@@ -66,20 +66,22 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
   Ticker? _ticker;
 
   Duration _lastElapsed = Duration.zero;
+  double _elapsedSeconds = 0.0;
   double _fps = 120.0;
   double _hudUpdateAccumSec = 0.0;
   double _displayFps = 120.0;
   double _displayQueryMs = 0.0;
   int _repaintEpoch = 0;
 
-  double _gestureStartZoom = 0.72;
+  double _gestureStartZoom = 0.68;
   Offset? _lastFocalPoint;
 
   bool _animatingCamera = false;
   Offset _targetPan = Offset.zero;
-  double _targetZoom = 0.72;
+  double _targetZoom = 0.68;
 
   bool _telemetryExpanded = false;
+  bool _hoveringNode = false;
 
   @override
   void initState() {
@@ -89,7 +91,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
     _ticker = createTicker(_onTick)..start();
   }
 
-  double _overviewZoomForCount(int count) => count > 500 ? 0.34 : 0.72;
+  double _overviewZoomForCount(int count) => count > 500 ? 0.34 : 0.68;
 
   Future<void> _bootCosmos() async {
     final Future<CosmosFrameView> frameFuture = _dataSource.initialize();
@@ -118,6 +120,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
         ? (1.0 / 120.0)
         : (elapsed - _lastElapsed).inMicroseconds / 1000000.0;
     _lastElapsed = elapsed;
+    _elapsedSeconds = elapsed.inMicroseconds / 1000000.0;
 
     if (dtSec > 0.0005 && dtSec < 0.5) {
       final double instantFps = 1.0 / dtSec;
@@ -187,9 +190,9 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
     });
   }
 
-  Future<void> _handleIgniteThought(String rawText) async {
+  Future<void> _handleIgniteThought(String rawText, int? colorRgb) async {
     final (CosmosFrameView nextFrame, StarDocumentModel createdDoc) =
-        await _dataSource.captureStar(rawText);
+        await _dataSource.captureStar(rawText, colorRgb: colorRgb);
     if (!mounted) {
       return;
     }
@@ -201,7 +204,21 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
       }
       _repaintEpoch++;
     });
-    _flyToWorld(createdDoc.posX, createdDoc.posY, minZoom: 0.78);
+    _flyToWorld(createdDoc.posX, createdDoc.posY, minZoom: 0.76);
+  }
+
+  Future<void> _handleChangeNodeColor(int starId, int? colorRgb) async {
+    final (CosmosFrameView nextFrame, StarDocumentModel updatedDoc) =
+        await _dataSource.setStarColor(starId, colorRgb);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _frame = nextFrame;
+      _selectedDoc = updatedDoc;
+      _displayQueryMs = nextFrame.lastQueryMs;
+      _repaintEpoch++;
+    });
   }
 
   Future<void> _handleUpdateDocument(int starId, String updatedBody) async {
@@ -231,7 +248,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
       _repaintEpoch++;
     });
     if (fly && doc != null) {
-      _flyToWorld(doc.posX, doc.posY, minZoom: 0.85);
+      _flyToWorld(doc.posX, doc.posY, minZoom: 0.82);
     }
   }
 
@@ -262,8 +279,13 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
     final Float32List stars = frame.starBuffer;
     final List<StarLabelItem> labels = frame.starLabels;
 
+    final double spriteDiameter =
+        computeUniformNodeSpriteDiameter(zoom, frame.starCount);
+    // Generous touch/click target (>= 38px radius around center, covering entire rotating ring + margin)
+    final double hitRadius = math.max(38.0, spriteDiameter * 0.62);
+
     int? bestId;
-    double bestDistSq = 24.0 * 24.0; // generous 24px touch/click hit radius
+    double bestDistSq = hitRadius * hitRadius;
 
     final int limit = math.min(frame.starCount, labels.length);
     for (int i = 0; i < limit; i++) {
@@ -305,7 +327,6 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
       return KeyEventResult.handled;
     }
 
-    // Only trigger single-key shortcuts when text input does not hold focus
     if (_captureFocus.hasFocus) {
       return KeyEventResult.ignored;
     }
@@ -357,77 +378,95 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
               fit: StackFit.expand,
               children: <Widget>[
                 // 1. Single-Pass GPU Cosmos Canvas
-                Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerSignal: (PointerSignalEvent signal) {
-                    if (signal is PointerScrollEvent) {
-                      _animatingCamera = false;
-                      final double zoomFactor =
-                          math.exp(-signal.scrollDelta.dy * 0.0018);
-                      setState(() {
-                        _camera.zoomAt(
-                          focalScreenPoint: signal.localPosition,
-                          viewport: viewport,
-                          nextZoom: _camera.zoom * zoomFactor,
-                        );
-                        _repaintEpoch++;
-                      });
-                    }
-                  },
-                  child: GestureDetector(
+                MouseRegion(
+                  cursor: _hoveringNode
+                      ? SystemMouseCursors.click
+                      : SystemMouseCursors.basic,
+                  onHover: isMobile
+                      ? null
+                      : (PointerHoverEvent e) {
+                          final bool hit =
+                              _hitTestStar(e.localPosition, viewport) != null;
+                          if (hit != _hoveringNode) {
+                            setState(() {
+                              _hoveringNode = hit;
+                            });
+                          }
+                        },
+                  child: Listener(
                     behavior: HitTestBehavior.opaque,
-                    onTapUp: (TapUpDetails details) {
-                      final int? hitId =
-                          _hitTestStar(details.localPosition, viewport);
-                      if (hitId != null) {
-                        FocusScope.of(context).unfocus();
-                        _navFocus.requestFocus();
-                        _handleSelectStar(hitId, fly: true);
-                      } else {
-                        if (isMobile && _captureFocus.hasFocus) {
-                          _captureFocus.unfocus();
-                        } else if (_selectedDoc != null) {
-                          _handleSelectStar(null);
-                        }
+                    onPointerSignal: (PointerSignalEvent signal) {
+                      if (signal is PointerScrollEvent) {
+                        _animatingCamera = false;
+                        final double zoomFactor =
+                            math.exp(-signal.scrollDelta.dy * 0.0018);
+                        setState(() {
+                          _camera.zoomAt(
+                            focalScreenPoint: signal.localPosition,
+                            viewport: viewport,
+                            nextZoom: _camera.zoom * zoomFactor,
+                          );
+                          _repaintEpoch++;
+                        });
                       }
                     },
-                    onDoubleTap: _triggerZoomReset,
-                    onScaleStart: (ScaleStartDetails details) {
-                      _animatingCamera = false;
-                      _gestureStartZoom = _camera.zoom;
-                      _lastFocalPoint = details.localFocalPoint;
-                    },
-                    onScaleUpdate: (ScaleUpdateDetails details) {
-                      final Offset focal = details.localFocalPoint;
-                      final Offset prevFocal = _lastFocalPoint ?? focal;
-                      final Offset panDelta = focal - prevFocal;
-                      _lastFocalPoint = focal;
-
-                      setState(() {
-                        _camera.panBy(panDelta);
-                        if ((details.scale - 1.0).abs() > 1e-4) {
-                          _camera.zoomAt(
-                            focalScreenPoint: focal,
-                            viewport: viewport,
-                            nextZoom: _gestureStartZoom * details.scale,
-                          );
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: (TapUpDetails details) {
+                        final int? hitId =
+                            _hitTestStar(details.localPosition, viewport);
+                        if (hitId != null) {
+                          FocusScope.of(context).unfocus();
+                          _navFocus.requestFocus();
+                          _handleSelectStar(hitId, fly: true);
+                        } else {
+                          if (isMobile && _captureFocus.hasFocus) {
+                            _captureFocus.unfocus();
+                          } else if (_selectedDoc != null) {
+                            _handleSelectStar(null);
+                          }
                         }
-                        _repaintEpoch++;
-                      });
-                    },
-                    child: frame == null
-                        ? const ColoredBox(color: EnumaTokens.voidBlack)
-                        : CustomPaint(
-                            key: const ValueKey<String>('enuma-cosmos-canvas'),
-                            painter: CosmosCustomPainter(
-                              frame: frame,
-                              camera: _camera,
-                              shaders: _shaders,
-                              scratch: _scratch,
-                              repaintEpoch: _repaintEpoch,
+                      },
+                      onDoubleTap: _triggerZoomReset,
+                      onScaleStart: (ScaleStartDetails details) {
+                        _animatingCamera = false;
+                        _gestureStartZoom = _camera.zoom;
+                        _lastFocalPoint = details.localFocalPoint;
+                      },
+                      onScaleUpdate: (ScaleUpdateDetails details) {
+                        final Offset focal = details.localFocalPoint;
+                        final Offset prevFocal = _lastFocalPoint ?? focal;
+                        final Offset panDelta = focal - prevFocal;
+                        _lastFocalPoint = focal;
+
+                        setState(() {
+                          _camera.panBy(panDelta);
+                          if ((details.scale - 1.0).abs() > 1e-4) {
+                            _camera.zoomAt(
+                              focalScreenPoint: focal,
+                              viewport: viewport,
+                              nextZoom: _gestureStartZoom * details.scale,
+                            );
+                          }
+                          _repaintEpoch++;
+                        });
+                      },
+                      child: frame == null
+                          ? const ColoredBox(color: EnumaTokens.voidBlack)
+                          : CustomPaint(
+                              key:
+                                  const ValueKey<String>('enuma-cosmos-canvas'),
+                              painter: CosmosCustomPainter(
+                                frame: frame,
+                                camera: _camera,
+                                shaders: _shaders,
+                                scratch: _scratch,
+                                elapsedSeconds: _elapsedSeconds,
+                                repaintEpoch: _repaintEpoch,
+                              ),
+                              size: viewport,
                             ),
-                            size: viewport,
-                          ),
+                    ),
                   ),
                 ),
 
@@ -470,8 +509,8 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                           child: QuickCaptureBar(
                             focusNode: _captureFocus,
                             isMobileLayout: false,
-                            constellations:
-                                frame?.constellations ?? const <ConstellationItem>[],
+                            constellations: frame?.constellations ??
+                                const <ConstellationItem>[],
                             onIgnite: _handleIgniteThought,
                             onEscapeToNav: () {
                               _captureFocus.unfocus();
@@ -483,22 +522,25 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                     ),
                   ),
 
-                // 4. Star Document Reader / Editor Sheet (Desktop Right Panel / Mobile Bottom Sheet)
+                // 4. Star Document Reader / Live Color Picker / Editor Sheet
                 if (_selectedDoc != null)
                   isMobile
                       ? Positioned(
                           left: 8.0,
                           right: 8.0,
                           bottom: math.max(12.0, keyboardInset + 8.0),
-                          height: viewport.height * 0.56,
+                          height: viewport.height * 0.58,
                           child: SafeArea(
                             top: false,
                             child: StarDocumentSheet(
-                              key: const ValueKey<String>('enuma-document-sheet'),
+                              key: const ValueKey<String>(
+                                'enuma-document-sheet',
+                              ),
                               document: _selectedDoc!,
                               isMobileLayout: true,
                               onClose: () => _handleSelectStar(null),
                               onSave: _handleUpdateDocument,
+                              onColorChange: _handleChangeNodeColor,
                               onJumpToStar: (int id) =>
                                   _handleSelectStar(id, fly: true),
                             ),
@@ -523,6 +565,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                                   isMobileLayout: false,
                                   onClose: () => _handleSelectStar(null),
                                   onSave: _handleUpdateDocument,
+                                  onColorChange: _handleChangeNodeColor,
                                   onJumpToStar: (int id) =>
                                       _handleSelectStar(id, fly: true),
                                 ),
@@ -531,7 +574,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                           ),
                         ),
 
-                // 5. Mobile Bottom Thumb Dock Quick Capture (hidden only while reading a full document sheet)
+                // 5. Mobile Bottom Thumb Dock Quick Capture
                 if (isMobile && _selectedDoc == null)
                   Positioned(
                     left: 10.0,
@@ -543,8 +586,8 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                       child: QuickCaptureBar(
                         focusNode: _captureFocus,
                         isMobileLayout: true,
-                        constellations:
-                            frame?.constellations ?? const <ConstellationItem>[],
+                        constellations: frame?.constellations ??
+                            const <ConstellationItem>[],
                         onIgnite: _handleIgniteThought,
                         onEscapeToNav: () {
                           _captureFocus.unfocus();
