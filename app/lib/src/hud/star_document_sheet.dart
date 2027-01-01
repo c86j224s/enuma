@@ -5,13 +5,14 @@ import '../datasource/cosmos_models.dart';
 import '../theme/enuma_tokens.dart';
 import 'quick_capture_bar.dart';
 
-/// Non-modal Star Document Reader, Live Node Color Switcher, & Inline Multi-Line Editor Sheet.
+/// Soft-rounded Star Document Reader, Live Node Color Switcher, Inline Editor & Node Deletion Sheet.
 class StarDocumentSheet extends StatefulWidget {
   final StarDocumentModel document;
   final bool isMobileLayout;
   final VoidCallback onClose;
   final Future<void> Function(int starId, String updatedBody) onSave;
   final Future<void> Function(int starId, int? colorRgb) onColorChange;
+  final Future<void> Function(int starId) onDelete;
   final ValueChanged<int> onJumpToStar;
 
   const StarDocumentSheet({
@@ -21,6 +22,7 @@ class StarDocumentSheet extends StatefulWidget {
     required this.onClose,
     required this.onSave,
     required this.onColorChange,
+    required this.onDelete,
     required this.onJumpToStar,
   });
 
@@ -33,6 +35,7 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
   final FocusNode _editFocus = FocusNode();
   bool _editing = false;
   bool _saving = false;
+  bool _deleting = false;
 
   @override
   void initState() {
@@ -81,6 +84,24 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
     }
   }
 
+  Future<void> _handleDelete() async {
+    if (_deleting) {
+      return;
+    }
+    setState(() {
+      _deleting = true;
+    });
+    try {
+      await widget.onDelete(widget.document.id);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _deleting = false;
+        });
+      }
+    }
+  }
+
   static String _formatEpoch(int epochMs) {
     final DateTime dt =
         DateTime.fromMillisecondsSinceEpoch(epochMs).toLocal();
@@ -102,9 +123,10 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
             Container(
               width: double.infinity,
               margin: const EdgeInsets.symmetric(vertical: 6.0),
-              padding: const EdgeInsets.all(10.0),
+              padding: const EdgeInsets.all(12.0),
               decoration: BoxDecoration(
                 color: const Color(0xFF06090E),
+                borderRadius: BorderRadius.circular(12.0),
                 border: Border.all(color: EnumaTokens.hairline, width: 1.0),
               ),
               child: SelectableText(
@@ -215,9 +237,18 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
     );
 
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: EnumaTokens.hudElevated,
+        borderRadius: BorderRadius.circular(EnumaTokens.sheetRadius),
         border: Border.all(color: EnumaTokens.hairlineActive, width: 1.0),
+        boxShadow: const <BoxShadow>[
+          BoxShadow(
+            color: Color(0x80000000),
+            blurRadius: 28.0,
+            offset: Offset(0, 10),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -225,8 +256,8 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
           // Header bar
           Container(
             padding: const EdgeInsets.symmetric(
-              horizontal: 14.0,
-              vertical: 10.0,
+              horizontal: 16.0,
+              vertical: 11.0,
             ),
             decoration: const BoxDecoration(
               border: Border(
@@ -237,10 +268,13 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
               children: <Widget>[
                 Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 7.0,
-                    vertical: 2.5,
+                    horizontal: 10.0,
+                    vertical: 3.5,
                   ),
                   decoration: BoxDecoration(
+                    color: const Color(0x33080D14),
+                    borderRadius:
+                        BorderRadius.circular(EnumaTokens.pillRadius),
                     border: Border.all(color: nodeAccent, width: 1.0),
                   ),
                   child: Text(
@@ -256,7 +290,7 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                 const SizedBox(width: 8.0),
                 Expanded(
                   child: Text(
-                    '${doc.isDocument ? 'DOCUMENT' : 'NODE'} #${doc.id} · ${_formatEpoch(doc.updatedEpochMs)}',
+                    '${doc.isDocument ? 'DOC' : 'STAR'} #${doc.id} · ${_formatEpoch(doc.updatedEpochMs)}',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: EnumaTokens.textMuted,
@@ -266,8 +300,9 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                     ),
                   ),
                 ),
-                if (!_editing)
+                if (!_editing) ...<Widget>[
                   GestureDetector(
+                    key: const ValueKey<String>('enuma-doc-edit-button'),
                     onTap: () {
                       setState(() {
                         _editing = true;
@@ -280,10 +315,12 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                     },
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8.0,
-                        vertical: 3.0,
+                        horizontal: 10.0,
+                        vertical: 4.0,
                       ),
                       decoration: BoxDecoration(
+                        borderRadius:
+                            BorderRadius.circular(EnumaTokens.pillRadius),
                         border: Border.all(
                           color: EnumaTokens.hairline,
                           width: 1.0,
@@ -299,17 +336,49 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                         ),
                       ),
                     ),
-                  )
-                else
+                  ),
+                  const SizedBox(width: 6.0),
                   GestureDetector(
+                    key: const ValueKey<String>('enuma-doc-delete-button'),
+                    onTap: _deleting ? null : _handleDelete,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10.0,
+                        vertical: 4.0,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0x1FFB7185),
+                        borderRadius:
+                            BorderRadius.circular(EnumaTokens.pillRadius),
+                        border: Border.all(
+                          color: const Color(0x66FB7185),
+                          width: 1.0,
+                        ),
+                      ),
+                      child: const Text(
+                        '삭제',
+                        style: TextStyle(
+                          color: EnumaTokens.dangerRose,
+                          fontFamily: EnumaTokens.monoFont,
+                          fontFamilyFallback: EnumaTokens.monoFallback,
+                          fontSize: 11.0,
+                        ),
+                      ),
+                    ),
+                  ),
+                ] else
+                  GestureDetector(
+                    key: const ValueKey<String>('enuma-doc-save-button'),
                     onTap: _saving ? null : _commitEdit,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8.0,
-                        vertical: 3.0,
+                        horizontal: 11.0,
+                        vertical: 4.0,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0x26F59E0B),
+                        color: const Color(0x2CF59E0B),
+                        borderRadius:
+                            BorderRadius.circular(EnumaTokens.pillRadius),
                         border: Border.all(
                           color: const Color(0x88F59E0B),
                           width: 1.0,
@@ -329,9 +398,10 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                   ),
                 const SizedBox(width: 8.0),
                 InkWell(
+                  borderRadius: BorderRadius.circular(EnumaTokens.pillRadius),
                   onTap: widget.onClose,
                   child: const Padding(
-                    padding: EdgeInsets.all(2.0),
+                    padding: EdgeInsets.all(4.0),
                     child: Icon(
                       Icons.close,
                       size: 16.0,
@@ -346,8 +416,8 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
           // Live Node Color Swatch Row
           Container(
             padding: const EdgeInsets.symmetric(
-              horizontal: 14.0,
-              vertical: 7.0,
+              horizontal: 16.0,
+              vertical: 8.0,
             ),
             decoration: const BoxDecoration(
               border: Border(
@@ -381,18 +451,21 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
           // Tags row
           if (doc.tags.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(14.0, 8.0, 14.0, 0.0),
+              padding: const EdgeInsets.fromLTRB(16.0, 9.0, 16.0, 0.0),
               child: Wrap(
                 spacing: 6.0,
-                runSpacing: 4.0,
+                runSpacing: 5.0,
                 children: doc.tags
                     .map(
                       (String tag) => Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 6.0,
-                          vertical: 2.0,
+                          horizontal: 8.5,
+                          vertical: 2.5,
                         ),
                         decoration: BoxDecoration(
+                          color: const Color(0x55080D14),
+                          borderRadius:
+                              BorderRadius.circular(EnumaTokens.pillRadius),
                           border: Border.all(
                             color: EnumaTokens.hairline,
                             width: 1.0,
@@ -416,7 +489,7 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
           // Document body or multi-line editor
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.all(14.0),
+              padding: const EdgeInsets.all(16.0),
               child: _editing
                   ? Focus(
                       onKeyEvent: (FocusNode node, KeyEvent event) {
@@ -472,10 +545,10 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
             ),
           ),
 
-          // Connected Synapses Strip
+          // Connected Synapses Strip (LINK / TAG / AUTO BM25 / CLUSTER)
           if (doc.connectedStars.isNotEmpty)
             Container(
-              padding: const EdgeInsets.fromLTRB(14.0, 8.0, 14.0, 10.0),
+              padding: const EdgeInsets.fromLTRB(16.0, 9.0, 16.0, 12.0),
               decoration: const BoxDecoration(
                 border: Border(
                   top: BorderSide(color: EnumaTokens.hairline, width: 1.0),
@@ -496,31 +569,38 @@ class _StarDocumentSheetState extends State<StarDocumentSheet> {
                   ),
                   const SizedBox(height: 6.0),
                   SizedBox(
-                    height: 28.0,
+                    height: 30.0,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: doc.connectedStars.length,
                       separatorBuilder: (_, __) => const SizedBox(width: 6.0),
                       itemBuilder: (BuildContext context, int index) {
                         final ConnectedStarItem c = doc.connectedStars[index];
+                        final bool isAuto = c.synapseKind == 3;
                         return GestureDetector(
                           onTap: () => widget.onJumpToStar(c.starId),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 8.0,
-                              vertical: 4.0,
+                              horizontal: 10.0,
+                              vertical: 5.0,
                             ),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF070B10),
+                              color: const Color(0xFF080D14),
+                              borderRadius:
+                                  BorderRadius.circular(EnumaTokens.pillRadius),
                               border: Border.all(
-                                color: EnumaTokens.hairline,
+                                color: isAuto
+                                    ? const Color(0x6634D399)
+                                    : EnumaTokens.hairline,
                                 width: 1.0,
                               ),
                             ),
                             child: Text(
                               '${c.kindLabel} · ${c.title}',
-                              style: const TextStyle(
-                                color: EnumaTokens.textPrimary,
+                              style: TextStyle(
+                                color: isAuto
+                                    ? const Color(0xFFA7F3D0)
+                                    : EnumaTokens.textPrimary,
                                 fontFamily: EnumaTokens.monoFont,
                                 fontFamilyFallback: EnumaTokens.monoFallback,
                                 fontSize: 11.0,

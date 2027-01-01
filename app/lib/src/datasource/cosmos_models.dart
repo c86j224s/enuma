@@ -10,6 +10,9 @@ const int kEdgeStride = 4;
 /// Binary wire v2 header length in bytes (40 bytes, 8-byte aligned).
 const int kWireHeaderBytes = 40;
 
+const int kWireFlagPhysicsActive = 1 << 0;
+const int kWireFlagSearchActive = 1 << 1;
+
 /// Uniform sphere radius for all nodes.
 const double kUniformStarRadius = 3.2;
 
@@ -52,6 +55,46 @@ class StarLabelItem {
   });
 }
 
+class SearchHitItem {
+  final int starId;
+  final String title;
+  final String constellationName;
+  final double posX;
+  final double posY;
+
+  const SearchHitItem({
+    required this.starId,
+    required this.title,
+    required this.constellationName,
+    required this.posX,
+    required this.posY,
+  });
+
+  factory SearchHitItem.fromJson(Map<String, dynamic> map) {
+    return SearchHitItem(
+      starId: (map['star_id'] as num).toInt(),
+      title: map['title'] as String,
+      constellationName: map['constellation_name'] as String,
+      posX: (map['pos_x'] as num).toDouble(),
+      posY: (map['pos_y'] as num).toDouble(),
+    );
+  }
+}
+
+class VimiumHintOverlay {
+  final String code;
+  final int starId;
+  final double worldX;
+  final double worldY;
+
+  const VimiumHintOverlay({
+    required this.code,
+    required this.starId,
+    required this.worldX,
+    required this.worldY,
+  });
+}
+
 class ConnectedStarItem {
   final int starId;
   final String title;
@@ -73,6 +116,8 @@ class ConnectedStarItem {
         return 'LINK';
       case 1:
         return 'TAG';
+      case 3:
+        return 'AUTO';
       default:
         return 'CLUSTER';
     }
@@ -172,6 +217,8 @@ class CosmosFrameView {
   final List<ConstellationItem> constellations;
   final List<StarLabelItem> starLabels;
   final int? focusedStarId;
+  final bool physicsActive;
+  final bool searchActive;
   final bool isZeroCopyNative;
 
   const CosmosFrameView({
@@ -186,6 +233,8 @@ class CosmosFrameView {
     required this.constellations,
     required this.starLabels,
     this.focusedStarId,
+    this.physicsActive = false,
+    this.searchActive = false,
     required this.isZeroCopyNative,
   });
 }
@@ -193,6 +242,7 @@ class CosmosFrameView {
 abstract interface class CosmosDataSource {
   Future<CosmosFrameView> initialize();
   CosmosFrameView stepTick(double phase);
+  Future<CosmosFrameView> syncRemoteIfActive();
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
     String rawInput, {
     int? colorRgb,
@@ -205,6 +255,10 @@ abstract interface class CosmosDataSource {
     int starId,
     String newRawBody,
   );
+  Future<CosmosFrameView> deleteStar(int starId);
+  Future<void> dragStar(int starId, double worldX, double worldY);
+  Future<CosmosFrameView> endDragStar(int starId);
+  Future<(CosmosFrameView, List<SearchHitItem>)> applySearchQuery(String query);
   Future<(CosmosFrameView, StarDocumentModel?)> selectStar(int? starId);
   Future<CosmosFrameView> seedBenchmarkStars(int count);
 }
@@ -214,6 +268,8 @@ class InMemoryFallbackStore {
   final List<StarDocumentModel> _docs = <StarDocumentModel>[];
   final List<ConstellationItem> _clusters = <ConstellationItem>[];
   final List<(int, int)> _edges = <(int, int)>[];
+  Set<int> _searchMatches = <int>{};
+  bool _searchActive = false;
   int? _focusedId;
   int _generation = 1;
 
@@ -334,7 +390,8 @@ class InMemoryFallbackStore {
       );
     }
     final ConstellationItem cluster = _clusters[cid];
-    final int id = _docs.length + 1;
+    final int id =
+        _docs.isEmpty ? 1 : (_docs.map((StarDocumentModel d) => d.id).reduce(math.max) + 1);
     final double theta = id * 2.39996;
     final double r = 105.0 + math.sqrt(id) * 75.0;
     final double px = cluster.centerX + math.cos(theta) * r;
@@ -382,6 +439,8 @@ class InMemoryFallbackStore {
     );
     _docs.add(doc);
     _focusedId = id;
+    _searchActive = false;
+    _searchMatches.clear();
     _generation++;
     return doc;
   }
@@ -447,6 +506,75 @@ class InMemoryFallbackStore {
     return updated;
   }
 
+  void delete(int starId) {
+    _docs.removeWhere((StarDocumentModel d) => d.id == starId);
+    _edges.removeWhere(((int, int) e) => e.$1 == starId || e.$2 == starId);
+    if (_focusedId == starId) {
+      _focusedId = null;
+    }
+    _generation++;
+  }
+
+  void moveStar(int starId, double wx, double wy) {
+    final int idx = _docs.indexWhere((StarDocumentModel d) => d.id == starId);
+    if (idx < 0) {
+      return;
+    }
+    final StarDocumentModel old = _docs[idx];
+    _docs[idx] = StarDocumentModel(
+      id: old.id,
+      title: old.title,
+      body: old.body,
+      charCount: old.charCount,
+      isDocument: old.isDocument,
+      clusterId: old.clusterId,
+      constellationName: old.constellationName,
+      posX: wx,
+      posY: wy,
+      radius: old.radius,
+      energy: old.energy,
+      colorRgb: old.colorRgb,
+      tags: old.tags,
+      links: old.links,
+      connectedStars: old.connectedStars,
+      createdEpochMs: old.createdEpochMs,
+      updatedEpochMs: old.updatedEpochMs,
+    );
+    _generation++;
+  }
+
+  List<SearchHitItem> search(String query) {
+    final String q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      _searchActive = false;
+      _searchMatches = <int>{};
+      _generation++;
+      return const <SearchHitItem>[];
+    }
+    _searchActive = true;
+    final List<SearchHitItem> hits = <SearchHitItem>[];
+    final Set<int> matchIds = <int>{};
+    for (final StarDocumentModel d in _docs) {
+      if (d.title.toLowerCase().contains(q) ||
+          d.body.toLowerCase().contains(q) ||
+          d.constellationName.toLowerCase().contains(q)) {
+        matchIds.add(d.id);
+        hits.add(
+          SearchHitItem(
+            starId: d.id,
+            title: d.title,
+            constellationName: d.constellationName,
+            posX: d.posX,
+            posY: d.posY,
+          ),
+        );
+      }
+    }
+    _searchMatches = matchIds;
+    _generation++;
+    return hits;
+  }
+
   StarDocumentModel? select(int? starId) {
     _focusedId = starId;
     _generation++;
@@ -476,7 +604,11 @@ class InMemoryFallbackStore {
       starBuf[base + 1] = d.posY;
       starBuf[base + 2] = kUniformStarRadius;
       starBuf[base + 3] = encodeColorSlot(d.clusterId, d.colorRgb);
-      starBuf[base + 4] = d.id == _focusedId ? 1.75 : 0.96;
+      if (_searchActive) {
+        starBuf[base + 4] = _searchMatches.contains(d.id) ? 1.85 : 0.14;
+      } else {
+        starBuf[base + 4] = d.id == _focusedId ? 1.75 : 0.96;
+      }
       labels.add(
         StarLabelItem(
           id: d.id,
@@ -505,7 +637,10 @@ class InMemoryFallbackStore {
         ..add(ay)
         ..add(bx)
         ..add(by);
-      if (a == _focusedId || b == _focusedId) {
+      final bool firing = _searchActive
+          ? (_searchMatches.contains(a) || _searchMatches.contains(b))
+          : (a == _focusedId || b == _focusedId);
+      if (firing) {
         pulseFloats
           ..add(ax)
           ..add(ay)
@@ -534,10 +669,12 @@ class InMemoryFallbackStore {
       synapseCount: edgeFloats.length ~/ kEdgeStride,
       generation: _generation,
       lastTickMs: 0.04,
-      lastQueryMs: 0.12,
+      lastQueryMs: 0.09,
       constellations: clusters,
       starLabels: labels,
       focusedStarId: _focusedId,
+      physicsActive: false,
+      searchActive: _searchActive,
       isZeroCopyNative: false,
     );
   }

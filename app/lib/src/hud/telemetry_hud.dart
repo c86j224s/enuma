@@ -2,15 +2,16 @@ import 'package:flutter/widgets.dart';
 
 import '../theme/enuma_tokens.dart';
 
-/// Ultra-minimal top-right astronomical telemetry readout (`NODES · SYN · QUERY(ms) · FPS`).
-/// Subtle by default (zero cockpit clutter); tap or press `F3` to expand details + `+10k` bench trigger.
+/// Soft-rounded top-right astronomical telemetry pill + `/` Search Warp trigger pill.
 class TelemetryHud extends StatelessWidget {
   final int starCount;
   final int synapseCount;
   final double queryMs;
   final double fps;
   final bool expanded;
+  final bool searchActive;
   final VoidCallback onToggle;
+  final VoidCallback onOpenSearch;
   final VoidCallback? onSeed10k;
 
   const TelemetryHud({
@@ -20,7 +21,9 @@ class TelemetryHud extends StatelessWidget {
     required this.queryMs,
     required this.fps,
     required this.expanded,
+    required this.searchActive,
     required this.onToggle,
+    required this.onOpenSearch,
     this.onSeed10k,
   });
 
@@ -50,17 +53,54 @@ class TelemetryHud extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
+        GestureDetector(
+          key: const ValueKey<String>('enuma-search-trigger'),
+          behavior: HitTestBehavior.opaque,
+          onTap: onOpenSearch,
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10.0,
+              vertical: 5.0,
+            ),
+            decoration: BoxDecoration(
+              color: searchActive
+                  ? const Color(0x2CF59E0B)
+                  : const Color(0x880B1018),
+              borderRadius: BorderRadius.circular(EnumaTokens.pillRadius),
+              border: Border.all(
+                color: searchActive
+                    ? const Color(0x99F59E0B)
+                    : EnumaTokens.hairline,
+                width: 1.0,
+              ),
+            ),
+            child: Text(
+              '/ 검색',
+              style: TextStyle(
+                color: searchActive
+                    ? EnumaTokens.starGold
+                    : EnumaTokens.textSecondary,
+                fontFamily: EnumaTokens.monoFont,
+                fontFamilyFallback: EnumaTokens.monoFallback,
+                fontSize: 11.0,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6.0),
         if (expanded && onSeed10k != null && starCount < 10000) ...<Widget>[
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onSeed10k,
             child: Container(
               padding: const EdgeInsets.symmetric(
-                horizontal: 7.0,
-                vertical: 4.0,
+                horizontal: 10.0,
+                vertical: 5.0,
               ),
               decoration: BoxDecoration(
                 color: EnumaTokens.hudSurface,
+                borderRadius: BorderRadius.circular(EnumaTokens.pillRadius),
                 border: Border.all(color: EnumaTokens.hairline, width: 1.0),
               ),
               child: const Text(
@@ -80,13 +120,17 @@ class TelemetryHud extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onTap: onToggle,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10.5,
+              vertical: 5.0,
+            ),
             decoration: BoxDecoration(
               color:
-                  expanded ? EnumaTokens.hudSurface : const Color(0x5505070A),
+                  expanded ? EnumaTokens.hudSurface : const Color(0x78070B11),
+              borderRadius: BorderRadius.circular(EnumaTokens.pillRadius),
               border: Border.all(
                 color:
-                    expanded ? EnumaTokens.hairline : const Color(0x1894A3B8),
+                    expanded ? EnumaTokens.hairline : const Color(0x2894A3B8),
                 width: 1.0,
               ),
             ),

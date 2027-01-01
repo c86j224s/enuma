@@ -14,6 +14,9 @@ class _StubCosmosDataSource implements CosmosDataSource {
   CosmosFrameView stepTick(double phase) => _frame;
 
   @override
+  Future<CosmosFrameView> syncRemoteIfActive() async => _frame;
+
+  @override
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
     String rawInput, {
     int? colorRgb,
@@ -41,6 +44,34 @@ class _StubCosmosDataSource implements CosmosDataSource {
     final StarDocumentModel doc = _store.update(starId, newRawBody);
     _frame = _store.buildFrame();
     return (_frame, doc);
+  }
+
+  @override
+  Future<CosmosFrameView> deleteStar(int starId) async {
+    _store.delete(starId);
+    _frame = _store.buildFrame();
+    return _frame;
+  }
+
+  @override
+  Future<void> dragStar(int starId, double worldX, double worldY) async {
+    _store.moveStar(starId, worldX, worldY);
+    _frame = _store.buildFrame();
+  }
+
+  @override
+  Future<CosmosFrameView> endDragStar(int starId) async {
+    _frame = _store.buildFrame();
+    return _frame;
+  }
+
+  @override
+  Future<(CosmosFrameView, List<SearchHitItem>)> applySearchQuery(
+    String query,
+  ) async {
+    final List<SearchHitItem> hits = _store.search(query);
+    _frame = _store.buildFrame();
+    return (_frame, hits);
   }
 
   @override

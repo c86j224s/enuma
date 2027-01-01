@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2083653552;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 646201211;
 
 // Section: executor
 
@@ -47,6 +47,36 @@ flutter_rust_bridge::frb_generated_default_handler!();
 
 // Section: wire_funcs
 
+fn wire__crate__api__cosmos_api__apply_search_query_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "apply_search_query",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_query = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, String>((move || {
+                let output_ok = crate::api::cosmos_api::apply_search_query(api_query)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__cosmos_api__capture_star_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -73,6 +103,104 @@ fn wire__crate__api__cosmos_api__capture_star_impl(
             deserializer.end();
             transform_result_sse::<_, String>((move || {
                 let output_ok = crate::api::cosmos_api::capture_star(api_raw_input, api_color_rgb)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__cosmos_api__delete_star_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "delete_star",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_star_id = <i64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, String>((move || {
+                let output_ok = crate::api::cosmos_api::delete_star(api_star_id)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__cosmos_api__drag_star_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "drag_star",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_star_id = <i64>::sse_decode(&mut deserializer);
+            let api_world_x = <f32>::sse_decode(&mut deserializer);
+            let api_world_y = <f32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::cosmos_api::drag_star(
+                    api_star_id,
+                    api_world_x,
+                    api_world_y,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__cosmos_api__end_drag_star_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "end_drag_star",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_star_id = <i64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::cosmos_api::end_drag_star(api_star_id);
+                })?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -647,6 +775,20 @@ impl SseDecode for Vec<u8> {
     }
 }
 
+impl SseDecode for Vec<crate::api::cosmos_api::SearchHitDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::cosmos_api::SearchHitDto>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::cosmos_api::StarLabelDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -704,6 +846,24 @@ impl SseDecode for Option<u32> {
         } else {
             return None;
         }
+    }
+}
+
+impl SseDecode for crate::api::cosmos_api::SearchHitDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_starId = <i64>::sse_decode(deserializer);
+        let mut var_title = <String>::sse_decode(deserializer);
+        let mut var_constellationName = <String>::sse_decode(deserializer);
+        let mut var_posX = <f32>::sse_decode(deserializer);
+        let mut var_posY = <f32>::sse_decode(deserializer);
+        return crate::api::cosmos_api::SearchHitDto {
+            star_id: var_starId,
+            title: var_title,
+            constellation_name: var_constellationName,
+            pos_x: var_posX,
+            pos_y: var_posY,
+        };
     }
 }
 
@@ -777,6 +937,8 @@ impl SseDecode for crate::api::cosmos_api::TelemetryDto {
         let mut var_generation = <u64>::sse_decode(deserializer);
         let mut var_lastTickMicros = <u32>::sse_decode(deserializer);
         let mut var_lastQueryMicros = <u32>::sse_decode(deserializer);
+        let mut var_physicsActive = <bool>::sse_decode(deserializer);
+        let mut var_searchActive = <bool>::sse_decode(deserializer);
         return crate::api::cosmos_api::TelemetryDto {
             star_count: var_starCount,
             synapse_count: var_synapseCount,
@@ -784,6 +946,8 @@ impl SseDecode for crate::api::cosmos_api::TelemetryDto {
             generation: var_generation,
             last_tick_micros: var_lastTickMicros,
             last_query_micros: var_lastQueryMicros,
+            physics_active: var_physicsActive,
+            search_active: var_searchActive,
         };
     }
 }
@@ -837,7 +1001,7 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        8 => wire__crate__api__cosmos_api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__cosmos_api__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -850,32 +1014,36 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__api__cosmos_api__capture_star_impl(ptr, rust_vec_len, data_len),
-        2 => wire__crate__api__cosmos_api__get_constellations_impl(ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__cosmos_api__get_edge_buffer_descriptor_impl(
+        1 => wire__crate__api__cosmos_api__apply_search_query_impl(ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__cosmos_api__capture_star_impl(ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__cosmos_api__delete_star_impl(ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__cosmos_api__drag_star_impl(ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__cosmos_api__end_drag_star_impl(ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__cosmos_api__get_constellations_impl(ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__cosmos_api__get_edge_buffer_descriptor_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        4 => wire__crate__api__cosmos_api__get_pulse_edge_buffer_descriptor_impl(
+        8 => wire__crate__api__cosmos_api__get_pulse_edge_buffer_descriptor_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        5 => wire__crate__api__cosmos_api__get_star_buffer_descriptor_impl(
+        9 => wire__crate__api__cosmos_api__get_star_buffer_descriptor_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        6 => wire__crate__api__cosmos_api__get_star_document_impl(ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__cosmos_api__get_star_labels_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__cosmos_api__init_cosmos_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__cosmos_api__search_stars_impl(ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__cosmos_api__seed_benchmark_stars_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__cosmos_api__select_star_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__cosmos_api__set_star_color_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__cosmos_api__step_cosmos_tick_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__cosmos_api__update_star_impl(ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__cosmos_api__get_star_document_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__cosmos_api__get_star_labels_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__cosmos_api__init_cosmos_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__cosmos_api__search_stars_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__cosmos_api__seed_benchmark_stars_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__cosmos_api__select_star_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__cosmos_api__set_star_color_impl(ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__cosmos_api__step_cosmos_tick_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__cosmos_api__update_star_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -953,6 +1121,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::cosmos_api::FlatBufferDescrip
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::cosmos_api::SearchHitDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.star_id.into_into_dart().into_dart(),
+            self.title.into_into_dart().into_dart(),
+            self.constellation_name.into_into_dart().into_dart(),
+            self.pos_x.into_into_dart().into_dart(),
+            self.pos_y.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::cosmos_api::SearchHitDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::cosmos_api::SearchHitDto>
+    for crate::api::cosmos_api::SearchHitDto
+{
+    fn into_into_dart(self) -> crate::api::cosmos_api::SearchHitDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::cosmos_api::StarDocumentDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -1022,6 +1214,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::cosmos_api::TelemetryDto {
             self.generation.into_into_dart().into_dart(),
             self.last_tick_micros.into_into_dart().into_dart(),
             self.last_query_micros.into_into_dart().into_dart(),
+            self.physics_active.into_into_dart().into_dart(),
+            self.search_active.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -1147,6 +1341,16 @@ impl SseEncode for Vec<u8> {
     }
 }
 
+impl SseEncode for Vec<crate::api::cosmos_api::SearchHitDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::cosmos_api::SearchHitDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::cosmos_api::StarLabelDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -1197,6 +1401,17 @@ impl SseEncode for Option<u32> {
     }
 }
 
+impl SseEncode for crate::api::cosmos_api::SearchHitDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i64>::sse_encode(self.star_id, serializer);
+        <String>::sse_encode(self.title, serializer);
+        <String>::sse_encode(self.constellation_name, serializer);
+        <f32>::sse_encode(self.pos_x, serializer);
+        <f32>::sse_encode(self.pos_y, serializer);
+    }
+}
+
 impl SseEncode for crate::api::cosmos_api::StarDocumentDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -1243,6 +1458,8 @@ impl SseEncode for crate::api::cosmos_api::TelemetryDto {
         <u64>::sse_encode(self.generation, serializer);
         <u32>::sse_encode(self.last_tick_micros, serializer);
         <u32>::sse_encode(self.last_query_micros, serializer);
+        <bool>::sse_encode(self.physics_active, serializer);
+        <bool>::sse_encode(self.search_active, serializer);
     }
 }
 

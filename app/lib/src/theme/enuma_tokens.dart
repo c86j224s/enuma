@@ -7,22 +7,22 @@ class NodeColorPreset {
   const NodeColorPreset(this.name, this.rgb);
 }
 
-/// Space Opera × Ancient Astronomical Observatory HUD design tokens.
+/// Space Opera × Soft Rounded Astronomical Observatory HUD design tokens.
 abstract final class EnumaTokens {
   /// Deep Space Black (`#05070A`).
   static const Color voidBlack = Color(0xFF05070A);
 
-  /// HUD surface (`#0A0E14`).
-  static const Color hudSurface = Color(0xEB0A0E14);
+  /// HUD capsule/bar surface (`#0C1119` translucent).
+  static const Color hudSurface = Color(0xEB0C1119);
 
-  /// Elevated input/sheet surface (`#0D131C`).
-  static const Color hudElevated = Color(0xF20D131C);
+  /// Elevated input/sheet surface (`#0F1622`).
+  static const Color hudElevated = Color(0xF40F1622);
 
-  /// 1px hairline border (`rgba(148, 163, 184, 0.24)`).
+  /// Soft 1px border (`rgba(148, 163, 184, 0.24)`).
   static const Color hairline = Color(0x3D94A3B8);
 
-  /// Focused 1px hairline border (`rgba(203, 213, 225, 0.60)`).
-  static const Color hairlineActive = Color(0x99CBD5E1);
+  /// Focused soft border (`rgba(203, 213, 225, 0.58)`).
+  static const Color hairlineActive = Color(0x94CBD5E1);
 
   /// Primary text (`#E2E8F0`).
   static const Color textPrimary = Color(0xFFE2E8F0);
@@ -33,9 +33,19 @@ abstract final class EnumaTokens {
   /// Muted telemetry text (`#94A3B8` at subtle opacity).
   static const Color textMuted = Color(0x8894A3B8);
 
+  /// Danger / delete accent (`#FB7185`).
+  static const Color dangerRose = Color(0xFFFB7185);
+
   /// Stellar ignition / active synapse amber (`#F59E0B` / `#FDE68A`).
   static const Color starAmber = Color(0xFFF59E0B);
   static const Color starGold = Color(0xFFFDE68A);
+
+  /// Rounded radii tokens (soft capsule & card geometry).
+  static const double pillRadius = 999.0;
+  static const double barRadius = 24.0;
+  static const double barExpandedRadius = 18.0;
+  static const double sheetRadius = 22.0;
+  static const double cardRadius = 14.0;
 
   /// Bundled OFL font families (100% offline + Web CanvasKit safe).
   static const String monoFont = 'JetBrainsMono';
@@ -83,7 +93,8 @@ abstract final class EnumaTokens {
   }
 
   /// Decodes `starBuffer[base + 3]` (`< 0` = custom 24-bit RGB, `>= 0` = constellation slot)
-  /// and packs premultiplied ARGB for `Canvas.drawRawAtlas` `BlendMode.modulate`.
+  /// and packs premultiplied ARGB for `Canvas.drawRawAtlas` `BlendMode.modulate`,
+  /// respecting search dimming (`energy < 0.35`).
   static int packSphereModulateColor(
     double slotValue,
     double energy, {
@@ -97,22 +108,28 @@ abstract final class EnumaTokens {
       rgb = constellationRgb[clusterId.abs() % constellationRgb.length];
     }
 
+    final bool isDimmed = !isFocused && energy < 0.35;
     final double brightness = isFocused
         ? 1.0
-        : (energy.clamp(0.75, 1.25) / 1.05).clamp(0.78, 1.0);
+        : (isDimmed
+            ? energy.clamp(0.10, 0.30)
+            : (energy.clamp(0.70, 1.35) / 1.05).clamp(0.72, 1.0));
 
     int r = (((rgb >> 16) & 0xFF) * brightness).round().clamp(0, 255);
     int g = (((rgb >> 8) & 0xFF) * brightness).round().clamp(0, 255);
     int b = ((rgb & 0xFF) * brightness).round().clamp(0, 255);
 
-    if (isFocused) {
-      // Subtle highlight lift when selected so user's custom hue stays vivid and recognizable
+    if (isFocused || energy > 1.55) {
       r = (r + ((255 - r) * 0.22)).round().clamp(0, 255);
       g = (g + ((255 - g) * 0.22)).round().clamp(0, 255);
       b = (b + ((255 - b) * 0.22)).round().clamp(0, 255);
     }
 
-    final int a = isFocused ? 255 : (brightness * 250.0).round().clamp(195, 255);
+    final int a = isFocused
+        ? 255
+        : (isDimmed
+            ? (brightness * 230.0).round().clamp(28, 90)
+            : (brightness * 250.0).round().clamp(190, 255));
     return (a << 24) | (r << 16) | (g << 8) | b;
   }
 }

@@ -1,4 +1,6 @@
-use crate::cosmos::{configure_db_path, global_engine, CosmosEngine, EngineTelemetry};
+use crate::cosmos::{
+    configure_db_path, global_engine, CosmosEngine, EngineTelemetry, SearchHitRecord,
+};
 use crate::db::{ConnectedStarSummary, StarDocumentRecord};
 use std::path::PathBuf;
 
@@ -18,6 +20,15 @@ pub struct StarLabelDto {
     pub is_document: bool,
     pub cluster_id: u32,
     pub color_rgb: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchHitDto {
+    pub star_id: i64,
+    pub title: String,
+    pub constellation_name: String,
+    pub pos_x: f32,
+    pub pos_y: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +76,8 @@ pub struct TelemetryDto {
     pub generation: u64,
     pub last_tick_micros: u32,
     pub last_query_micros: u32,
+    pub physics_active: bool,
+    pub search_active: bool,
 }
 
 fn map_telemetry(t: EngineTelemetry) -> TelemetryDto {
@@ -75,6 +88,8 @@ fn map_telemetry(t: EngineTelemetry) -> TelemetryDto {
         generation: t.generation,
         last_tick_micros: t.last_tick_micros,
         last_query_micros: t.last_query_micros,
+        physics_active: t.physics_active,
+        search_active: t.search_active,
     }
 }
 
@@ -85,6 +100,16 @@ fn map_connected(c: ConnectedStarSummary) -> ConnectedStarDto {
         constellation_name: c.constellation_name,
         synapse_kind: c.synapse_kind,
         weight: c.weight,
+    }
+}
+
+fn map_hit(h: SearchHitRecord) -> SearchHitDto {
+    SearchHitDto {
+        star_id: h.star_id,
+        title: h.title,
+        constellation_name: h.constellation_name,
+        pos_x: h.pos_x,
+        pos_y: h.pos_y,
     }
 }
 
@@ -244,6 +269,30 @@ pub fn update_star(star_id: i64, new_raw_body: String) -> Result<StarDocumentDto
 }
 
 #[flutter_rust_bridge::frb(sync)]
+pub fn delete_star(star_id: i64) -> Result<TelemetryDto, String> {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.delete_star(star_id).map(map_telemetry)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn drag_star(star_id: i64, world_x: f32, world_y: f32) -> bool {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.drag_star(star_id, world_x, world_y)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn end_drag_star(star_id: i64) {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.end_drag_star(star_id);
+}
+
+#[flutter_rust_bridge::frb(sync)]
 pub fn select_star(star_id: Option<i64>) -> Result<Option<StarDocumentDto>, String> {
     let mut guard = global_engine()
         .lock()
@@ -257,6 +306,16 @@ pub fn get_star_document(star_id: i64) -> Result<Option<StarDocumentDto>, String
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.get_star_document(star_id).map(|opt| opt.map(map_doc))
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn apply_search_query(query: String) -> Result<Vec<SearchHitDto>, String> {
+    let mut guard = global_engine()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .apply_search_query(&query)
+        .map(|hits| hits.into_iter().map(map_hit).collect())
 }
 
 #[flutter_rust_bridge::frb(sync)]

@@ -70,7 +70,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2083653552;
+  int get rustContentHash => 646201211;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -82,8 +82,19 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
+  List<SearchHitDto> crateApiCosmosApiApplySearchQuery({required String query});
+
   StarDocumentDto crateApiCosmosApiCaptureStar(
       {required String rawInput, int? colorRgb});
+
+  TelemetryDto crateApiCosmosApiDeleteStar({required PlatformInt64 starId});
+
+  bool crateApiCosmosApiDragStar(
+      {required PlatformInt64 starId,
+      required double worldX,
+      required double worldY});
+
+  void crateApiCosmosApiEndDragStar({required PlatformInt64 starId});
 
   List<ConstellationDto> crateApiCosmosApiGetConstellations();
 
@@ -127,6 +138,31 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
+  List<SearchHitDto> crateApiCosmosApiApplySearchQuery(
+      {required String query}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_String(query, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_list_search_hit_dto,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiCosmosApiApplySearchQueryConstMeta,
+      argValues: [query],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiApplySearchQueryConstMeta =>
+      const TaskConstMeta(
+        debugName: "apply_search_query",
+        argNames: ["query"],
+      );
+
+  @override
   StarDocumentDto crateApiCosmosApiCaptureStar(
       {required String rawInput, int? colorRgb}) {
     return handler.executeSync(SyncTask(
@@ -134,7 +170,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(rawInput, serializer);
         sse_encode_opt_box_autoadd_u_32(colorRgb, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_star_document_dto,
@@ -153,11 +189,87 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  TelemetryDto crateApiCosmosApiDeleteStar({required PlatformInt64 starId}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_i_64(starId, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_telemetry_dto,
+        decodeErrorData: sse_decode_String,
+      ),
+      constMeta: kCrateApiCosmosApiDeleteStarConstMeta,
+      argValues: [starId],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiDeleteStarConstMeta =>
+      const TaskConstMeta(
+        debugName: "delete_star",
+        argNames: ["starId"],
+      );
+
+  @override
+  bool crateApiCosmosApiDragStar(
+      {required PlatformInt64 starId,
+      required double worldX,
+      required double worldY}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_i_64(starId, serializer);
+        sse_encode_f_32(worldX, serializer);
+        sse_encode_f_32(worldY, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_bool,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiCosmosApiDragStarConstMeta,
+      argValues: [starId, worldX, worldY],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiDragStarConstMeta => const TaskConstMeta(
+        debugName: "drag_star",
+        argNames: ["starId", "worldX", "worldY"],
+      );
+
+  @override
+  void crateApiCosmosApiEndDragStar({required PlatformInt64 starId}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_i_64(starId, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_unit,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateApiCosmosApiEndDragStarConstMeta,
+      argValues: [starId],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateApiCosmosApiEndDragStarConstMeta =>
+      const TaskConstMeta(
+        debugName: "end_drag_star",
+        argNames: ["starId"],
+      );
+
+  @override
   List<ConstellationDto> crateApiCosmosApiGetConstellations() {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_constellation_dto,
@@ -180,7 +292,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_flat_buffer_descriptor,
@@ -203,7 +315,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_flat_buffer_descriptor,
@@ -226,7 +338,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_flat_buffer_descriptor,
@@ -251,7 +363,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_i_64(starId, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_opt_box_autoadd_star_document_dto,
@@ -274,7 +386,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_star_label_dto,
@@ -298,7 +410,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 8, port: port_);
+            funcId: 12, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -321,7 +433,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_opt_String(dbPath, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_telemetry_dto,
@@ -347,7 +459,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(query, serializer);
         sse_encode_u_32(limit, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_list_prim_i_64_strict,
@@ -371,7 +483,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_u_32(count, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_telemetry_dto,
@@ -395,7 +507,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_opt_box_autoadd_i_64(starId, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_opt_box_autoadd_star_document_dto,
@@ -421,7 +533,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_i_64(starId, serializer);
         sse_encode_opt_box_autoadd_u_32(colorRgb, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_star_document_dto,
@@ -445,7 +557,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_f_32(phase, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_telemetry_dto,
@@ -471,7 +583,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_i_64(starId, serializer);
         sse_encode_String(newRawBody, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_star_document_dto,
@@ -605,6 +717,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SearchHitDto> dco_decode_list_search_hit_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_search_hit_dto).toList();
+  }
+
+  @protected
   List<StarLabelDto> dco_decode_list_star_label_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_star_label_dto).toList();
@@ -632,6 +750,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
+  SearchHitDto dco_decode_search_hit_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return SearchHitDto(
+      starId: dco_decode_i_64(arr[0]),
+      title: dco_decode_String(arr[1]),
+      constellationName: dco_decode_String(arr[2]),
+      posX: dco_decode_f_32(arr[3]),
+      posY: dco_decode_f_32(arr[4]),
+    );
   }
 
   @protected
@@ -680,8 +813,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TelemetryDto dco_decode_telemetry_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return TelemetryDto(
       starCount: dco_decode_u_32(arr[0]),
       synapseCount: dco_decode_u_32(arr[1]),
@@ -689,6 +822,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       generation: dco_decode_u_64(arr[3]),
       lastTickMicros: dco_decode_u_32(arr[4]),
       lastQueryMicros: dco_decode_u_32(arr[5]),
+      physicsActive: dco_decode_bool(arr[6]),
+      searchActive: dco_decode_bool(arr[7]),
     );
   }
 
@@ -864,6 +999,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SearchHitDto> sse_decode_list_search_hit_dto(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <SearchHitDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_search_hit_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<StarLabelDto> sse_decode_list_star_label_dto(
       SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -919,6 +1067,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     } else {
       return null;
     }
+  }
+
+  @protected
+  SearchHitDto sse_decode_search_hit_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_starId = sse_decode_i_64(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_constellationName = sse_decode_String(deserializer);
+    var var_posX = sse_decode_f_32(deserializer);
+    var var_posY = sse_decode_f_32(deserializer);
+    return SearchHitDto(
+        starId: var_starId,
+        title: var_title,
+        constellationName: var_constellationName,
+        posX: var_posX,
+        posY: var_posY);
   }
 
   @protected
@@ -986,13 +1150,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_generation = sse_decode_u_64(deserializer);
     var var_lastTickMicros = sse_decode_u_32(deserializer);
     var var_lastQueryMicros = sse_decode_u_32(deserializer);
+    var var_physicsActive = sse_decode_bool(deserializer);
+    var var_searchActive = sse_decode_bool(deserializer);
     return TelemetryDto(
         starCount: var_starCount,
         synapseCount: var_synapseCount,
         pulseSynapseCount: var_pulseSynapseCount,
         generation: var_generation,
         lastTickMicros: var_lastTickMicros,
-        lastQueryMicros: var_lastQueryMicros);
+        lastQueryMicros: var_lastQueryMicros,
+        physicsActive: var_physicsActive,
+        searchActive: var_searchActive);
   }
 
   @protected
@@ -1151,6 +1319,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_search_hit_dto(
+      List<SearchHitDto> self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_search_hit_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_star_label_dto(
       List<StarLabelDto> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -1203,6 +1381,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_search_hit_dto(SearchHitDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self.starId, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.constellationName, serializer);
+    sse_encode_f_32(self.posX, serializer);
+    sse_encode_f_32(self.posY, serializer);
+  }
+
+  @protected
   void sse_encode_star_document_dto(
       StarDocumentDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -1244,6 +1432,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.generation, serializer);
     sse_encode_u_32(self.lastTickMicros, serializer);
     sse_encode_u_32(self.lastQueryMicros, serializer);
+    sse_encode_bool(self.physicsActive, serializer);
+    sse_encode_bool(self.searchActive, serializer);
   }
 
   @protected

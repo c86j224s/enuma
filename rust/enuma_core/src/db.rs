@@ -110,6 +110,27 @@ fn build_fts_match_query(raw_query: &str) -> String {
     clauses.join(" AND ")
 }
 
+fn build_bm25_similarity_query(title: &str, body: &str) -> String {
+    let mut terms: Vec<String> = Vec::new();
+    for raw in title.split_whitespace().chain(body.split_whitespace()) {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        if cleaned.chars().count() >= 2 && !terms.contains(&cleaned) {
+            terms.push(cleaned);
+            if terms.len() >= 8 {
+                break;
+            }
+        }
+    }
+    terms
+        .into_iter()
+        .map(|t| format!("\"{t}\"*"))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
 impl CosmosDb {
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
@@ -469,8 +490,8 @@ impl CosmosDb {
 
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
 
-        let constellation_name = if let Some(first_link) = parsed.links.first() {
-            first_link.clone()
+        let explicit_constellation = if let Some(first_link) = parsed.links.first() {
+            Some(first_link.clone())
         } else {
             let mut matched_from_tag: Option<String> = None;
             for tag in &parsed.tags {
@@ -487,8 +508,39 @@ impl CosmosDb {
                     break;
                 }
             }
-            matched_from_tag.unwrap_or_else(|| "일기 · 사유".to_string())
+            matched_from_tag
         };
+
+        // Discover BM25 auto-synapse candidates BEFORE constellation fallback so unlinked notes
+        // automatically gravitate to the most relevant past constellation!
+        let bm25_expr = build_bm25_similarity_query(&parsed.title, &parsed.body);
+        let bm25_candidates: Vec<(i64, f64, String)> = if bm25_expr.is_empty() {
+            Vec::new()
+        } else {
+            let mut b_stmt = tx
+                .prepare(
+                    "SELECT f.rowid, f.rank, c.name
+                     FROM stars_fts f
+                     JOIN stars s ON s.id = f.rowid
+                     JOIN constellations c ON c.id = s.cluster_id
+                     WHERE stars_fts MATCH ?1
+                     ORDER BY f.rank
+                     LIMIT 3",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = b_stmt
+                .query_map(params![bm25_expr], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?))
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows
+        };
+
+        let constellation_name = explicit_constellation
+            .or_else(|| bm25_candidates.first().map(|(_, _, cname)| cname.clone()))
+            .unwrap_or_else(|| "일기 · 사유".to_string());
 
         let (cluster_id, cx, cy, member_index) =
             Self::find_or_create_constellation_tx(&tx, &constellation_name)?;
@@ -631,6 +683,18 @@ impl CosmosDb {
             }
         }
 
+        // BM25 automatic similarity synapses (`kind = 3`) even when no manual [[link]] or #tag exists
+        for (cand_id, raw_rank, _) in bm25_candidates {
+            if cand_id != star_id {
+                let score = (-raw_rank).max(0.1) as f32;
+                let weight = (score / (score + 4.0)).clamp(0.32, 0.85);
+                Self::insert_synapse_tx(&tx, star_id, cand_id, 3, weight)?;
+                if !linked_neighbors.contains(&cand_id) {
+                    linked_neighbors.push(cand_id);
+                }
+            }
+        }
+
         tx.commit().map_err(|e| e.to_string())?;
 
         let doc = self
@@ -658,6 +722,40 @@ impl CosmosDb {
         }
         self.get_star_document(star_id)?
             .ok_or_else(|| format!("Star #{star_id} 조회 실패"))
+    }
+
+    pub fn delete_star(&mut self, star_id: i64) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM stars_fts WHERE rowid = ?1", params![star_id])
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM synapses WHERE src_id = ?1 OR dst_id = ?1",
+            params![star_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM star_tags WHERE star_id = ?1", params![star_id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM stars WHERE id = ?1", params![star_id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn persist_star_positions(&mut self, positions: &[(i64, f32, f32)]) -> Result<(), String> {
+        if positions.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE stars SET pos_x = ?1, pos_y = ?2 WHERE id = ?3")
+                .map_err(|e| e.to_string())?;
+            for &(id, x, y) in positions {
+                if x.is_finite() && y.is_finite() {
+                    let _ = stmt.execute(params![x, y, id]);
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn update_star(
@@ -993,11 +1091,33 @@ impl CosmosDb {
                  LIMIT ?2",
             )
             .map_err(|e| e.to_string())?;
-        let ids = stmt
+        let mut ids = stmt
             .query_map(params![fts_expr, limit as i64], |r| r.get::<_, i64>(0))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<i64>, _>>()
             .map_err(|e| e.to_string())?;
+
+        // 1-char Hangul / substring fallback when FTS5 prefix index (>=2 chars) returns empty
+        if ids.is_empty() {
+            let trimmed = raw_query.trim();
+            if !trimmed.is_empty() {
+                let pattern = format!("%{trimmed}%");
+                let mut like_stmt = self
+                    .conn
+                    .prepare_cached(
+                        "SELECT s.id FROM stars s
+                         JOIN constellations c ON c.id = s.cluster_id
+                         WHERE s.title LIKE ?1 OR s.body LIKE ?1 OR c.name LIKE ?1
+                         ORDER BY s.id DESC LIMIT ?2",
+                    )
+                    .map_err(|e| e.to_string())?;
+                ids = like_stmt
+                    .query_map(params![pattern, limit as i64], |r| r.get::<_, i64>(0))
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<i64>, _>>()
+                    .map_err(|e| e.to_string())?;
+            }
+        }
 
         let micros = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         Ok((ids, micros))

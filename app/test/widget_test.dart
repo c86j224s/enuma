@@ -1,6 +1,7 @@
 import 'package:enuma_app/main.dart';
 import 'package:enuma_app/src/canvas/camera_2d.dart';
 import 'package:enuma_app/src/datasource/cosmos_models.dart';
+import 'package:enuma_app/src/theme/enuma_tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -16,6 +17,9 @@ class _TestCosmosSource implements CosmosDataSource {
 
   @override
   CosmosFrameView stepTick(double phase) => _frame;
+
+  @override
+  Future<CosmosFrameView> syncRemoteIfActive() async => _frame;
 
   @override
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
@@ -46,6 +50,34 @@ class _TestCosmosSource implements CosmosDataSource {
     final StarDocumentModel doc = _store.update(starId, newRawBody);
     _frame = _store.buildFrame();
     return (_frame, doc);
+  }
+
+  @override
+  Future<CosmosFrameView> deleteStar(int starId) async {
+    _store.delete(starId);
+    _frame = _store.buildFrame();
+    return _frame;
+  }
+
+  @override
+  Future<void> dragStar(int starId, double worldX, double worldY) async {
+    _store.moveStar(starId, worldX, worldY);
+    _frame = _store.buildFrame();
+  }
+
+  @override
+  Future<CosmosFrameView> endDragStar(int starId) async {
+    _frame = _store.buildFrame();
+    return _frame;
+  }
+
+  @override
+  Future<(CosmosFrameView, List<SearchHitItem>)> applySearchQuery(
+    String query,
+  ) async {
+    final List<SearchHitItem> hits = _store.search(query);
+    _frame = _store.buildFrame();
+    return (_frame, hits);
   }
 
   @override
@@ -92,7 +124,7 @@ void main() {
     expect((beforeWorld.dy - afterWorld.dy).abs(), lessThan(1e-5));
   });
 
-  testWidgets('Quick Capture supports custom color selection and multi-line Document Sheet', (
+  testWidgets('Rounded Quick Capture supports custom color, Document Sheet, and node deletion', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -103,6 +135,16 @@ void main() {
     final _TestCosmosSource source = _TestCosmosSource();
     await tester.pumpWidget(EnumaApp(dataSourceOverride: source));
     await tester.pump(const Duration(milliseconds: 60));
+
+    // Verify QuickCaptureBar uses soft rounded BorderRadius (24px capsule in 1-line mode)
+    final Container shell = tester.widget<Container>(
+      find.byKey(const ValueKey<String>('enuma-quick-capture-shell')),
+    );
+    final BoxDecoration deco = shell.decoration! as BoxDecoration;
+    expect(
+      deco.borderRadius,
+      BorderRadius.circular(EnumaTokens.barRadius),
+    );
 
     // Open color swatch picker and verify it renders presets
     await tester.tap(
@@ -126,5 +168,52 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('COLOR'), findsOneWidget);
+
+    // Delete created document node from rounded Document Sheet
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-doc-delete-button')),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(source._frame.starCount, 3);
+    expect(
+      find.byKey(const ValueKey<String>('enuma-document-sheet')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('Search Warp filters & dims unmatched nodes and warps on selection', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final _TestCosmosSource source = _TestCosmosSource();
+    await tester.pumpWidget(EnumaApp(dataSourceOverride: source));
+    await tester.pump(const Duration(milliseconds: 60));
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-search-trigger')),
+    );
+    await tester.pump();
+
+    final Finder searchInput =
+        find.byKey(const ValueKey<String>('enuma-search-input'));
+    expect(searchInput, findsOneWidget);
+
+    await tester.enterText(searchInput, '제로카피');
+    await tester.pump(const Duration(milliseconds: 60));
+
+    expect(source._frame.searchActive, isTrue);
+    // Star 0 ('러스트 FFI 제로카피 검토') lit (> 1.5), unmatched stars dimmed (< 0.35)
+    expect(source._frame.starBuffer[4], greaterThan(1.5));
+    expect(source._frame.starBuffer[kStarStride + 4], lessThan(0.35));
+
+    // Close search warp and verify normal energy is restored
+    await tester.tap(find.byKey(const ValueKey<String>('enuma-search-close')));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(source._frame.searchActive, isFalse);
+    expect(source._frame.starBuffer[kStarStride + 4], greaterThan(0.8));
   });
 }

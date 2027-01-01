@@ -64,6 +64,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<SearchHitDto> dco_decode_list_search_hit_dto(dynamic raw);
+
+  @protected
   List<StarLabelDto> dco_decode_list_star_label_dto(dynamic raw);
 
   @protected
@@ -77,6 +80,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  SearchHitDto dco_decode_search_hit_dto(dynamic raw);
 
   @protected
   StarDocumentDto dco_decode_star_document_dto(dynamic raw);
@@ -152,6 +158,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<SearchHitDto> sse_decode_list_search_hit_dto(
+      SseDeserializer deserializer);
+
+  @protected
   List<StarLabelDto> sse_decode_list_star_label_dto(
       SseDeserializer deserializer);
 
@@ -167,6 +177,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  SearchHitDto sse_decode_search_hit_dto(SseDeserializer deserializer);
 
   @protected
   StarDocumentDto sse_decode_star_document_dto(SseDeserializer deserializer);
@@ -250,6 +263,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       Uint8List self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_search_hit_dto(
+      List<SearchHitDto> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_star_label_dto(
       List<StarLabelDto> self, SseSerializer serializer);
 
@@ -266,6 +283,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_hit_dto(SearchHitDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_star_document_dto(

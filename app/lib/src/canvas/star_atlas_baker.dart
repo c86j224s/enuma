@@ -4,10 +4,12 @@ import 'dart:ui' as ui;
 class CosmosShaderAssets {
   final ui.Image starAtlas;
   final ui.FragmentProgram? deepSpaceProgram;
+  final ui.FragmentProgram? synapsePulseProgram;
 
   const CosmosShaderAssets({
     required this.starAtlas,
     required this.deepSpaceProgram,
+    required this.synapsePulseProgram,
   });
 
   /// 8x8 = 64 3D inclination tiles (`128x128` each -> `1024x1024` atlas).
@@ -22,6 +24,14 @@ class CosmosShaderAssets {
       bgProgram = await ui.FragmentProgram.fromAsset('shaders/deep_space.frag');
     } catch (_) {
       bgProgram = null;
+    }
+
+    ui.FragmentProgram? pulseProgram;
+    try {
+      pulseProgram =
+          await ui.FragmentProgram.fromAsset('shaders/synapse_pulse.frag');
+    } catch (_) {
+      pulseProgram = null;
     }
 
     ui.Image atlas;
@@ -48,10 +58,10 @@ class CosmosShaderAssets {
     return CosmosShaderAssets(
       starAtlas: atlas,
       deepSpaceProgram: bgProgram,
+      synapsePulseProgram: pulseProgram,
     );
   }
 
-  /// CPU fallback 64-tile 3D Sphere + Occluded Ring baker (for headless tests or non-shader devices).
   static Future<ui.Image> _bakeFallback3dSphereRingAtlas() async {
     final ui.PictureRecorder recorder = ui.PictureRecorder();
     final ui.Canvas canvas = ui.Canvas(recorder);
@@ -67,7 +77,6 @@ class CosmosShaderAssets {
       final double cy = ty * tileSize + half;
       final double nz = (id / 63.0) * 2.0 - 1.0;
 
-      // 1. Back half of ring (pi..2pi)
       final ui.Path backPath = ui.Path();
       for (int k = 0; k <= 20; k++) {
         final double th = math.pi + (k / 20.0) * math.pi;
@@ -87,12 +96,10 @@ class CosmosShaderAssets {
           ..color = const ui.Color(0x99FFFFFF),
       );
 
-      // 2. Solid 3D Sphere occluding back ring
       canvas.drawCircle(
         ui.Offset(cx, cy),
         sphereR,
-        ui.Paint()
-          ..blendMode = ui.BlendMode.clear,
+        ui.Paint()..blendMode = ui.BlendMode.clear,
       );
       canvas.drawCircle(
         ui.Offset(cx, cy),
@@ -110,7 +117,6 @@ class CosmosShaderAssets {
           ),
       );
 
-      // 3. Front half of ring (0..pi) passing across sphere
       final ui.Path frontPath = ui.Path();
       for (int k = 0; k <= 20; k++) {
         final double th = (k / 20.0) * math.pi;

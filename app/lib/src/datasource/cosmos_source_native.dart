@@ -5,7 +5,6 @@ import '../rust/api/cosmos_api.dart' as rust_api;
 import '../rust/frb_generated.dart';
 import 'cosmos_models.dart';
 
-/// Native Desktop/Mobile Zero-Copy FFI data source backed by `enuma_core` (`flutter_rust_bridge` v2 + SQLite WAL/FTS5).
 class NativeFfiCosmosDataSource implements CosmosDataSource {
   static bool _frbInitialized = false;
 
@@ -154,6 +153,8 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
       constellations: _constellations,
       starLabels: _starLabels,
       focusedStarId: _focusedStarId,
+      physicsActive: telemetry.physicsActive,
+      searchActive: telemetry.searchActive,
       isZeroCopyNative: true,
     );
   }
@@ -200,6 +201,10 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
     _cachedFrame = _syncNativeViews(telemetry);
     return _cachedFrame!;
   }
+
+  @override
+  Future<CosmosFrameView> syncRemoteIfActive() async =>
+      _cachedFrame ?? await initialize();
 
   @override
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
@@ -261,6 +266,71 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
     final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
     _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
     return (_cachedFrame!, doc);
+  }
+
+  @override
+  Future<CosmosFrameView> deleteStar(int starId) async {
+    if (_fallbackStore != null) {
+      _fallbackStore!.delete(starId);
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return _cachedFrame!;
+    }
+    if (_focusedStarId == starId) {
+      _focusedStarId = null;
+    }
+    final rust_api.TelemetryDto telemetry =
+        rust_api.deleteStar(starId: starId);
+    _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
+    return _cachedFrame!;
+  }
+
+  @override
+  Future<void> dragStar(int starId, double worldX, double worldY) async {
+    if (_fallbackStore != null) {
+      _fallbackStore!.moveStar(starId, worldX, worldY);
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return;
+    }
+    rust_api.dragStar(starId: starId, worldX: worldX, worldY: worldY);
+  }
+
+  @override
+  Future<CosmosFrameView> endDragStar(int starId) async {
+    if (_fallbackStore != null) {
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return _cachedFrame!;
+    }
+    rust_api.endDragStar(starId: starId);
+    final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
+    _cachedFrame = _syncNativeViews(telemetry);
+    return _cachedFrame!;
+  }
+
+  @override
+  Future<(CosmosFrameView, List<SearchHitItem>)> applySearchQuery(
+    String query,
+  ) async {
+    if (_fallbackStore != null) {
+      final List<SearchHitItem> hits = _fallbackStore!.search(query);
+      _cachedFrame = _fallbackStore!.buildFrame();
+      return (_cachedFrame!, hits);
+    }
+    final List<rust_api.SearchHitDto> dtos =
+        rust_api.applySearchQuery(query: query);
+    final List<SearchHitItem> hits = dtos
+        .map(
+          (rust_api.SearchHitDto h) => SearchHitItem(
+            starId: h.starId,
+            title: h.title,
+            constellationName: h.constellationName,
+            posX: h.posX,
+            posY: h.posY,
+          ),
+        )
+        .toList(growable: false);
+    final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
+    _cachedFrame = _syncNativeViews(telemetry);
+    return (_cachedFrame!, hits);
   }
 
   @override

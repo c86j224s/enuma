@@ -13,6 +13,7 @@ import 'src/canvas/star_atlas_baker.dart';
 import 'src/datasource/cosmos_models.dart';
 import 'src/datasource/cosmos_source.dart';
 import 'src/hud/quick_capture_bar.dart';
+import 'src/hud/search_warp_bar.dart';
 import 'src/hud/star_document_sheet.dart';
 import 'src/hud/telemetry_hud.dart';
 import 'src/theme/enuma_tokens.dart';
@@ -55,11 +56,15 @@ class CosmosViewportPage extends StatefulWidget {
 
 class _CosmosViewportPageState extends State<CosmosViewportPage>
     with SingleTickerProviderStateMixin {
+  static const String _kVimiumAlphabet = 'ASDFJKLGHERUIOWCVNMB';
+
   late final CosmosDataSource _dataSource;
   final Camera2D _camera = Camera2D(zoom: 0.68);
   final CosmosRenderScratch _scratch = CosmosRenderScratch();
   final FocusNode _navFocus = FocusNode();
   final FocusNode _captureFocus = FocusNode();
+  final FocusNode _searchFocus = FocusNode();
+  final TextEditingController _searchController = TextEditingController();
 
   CosmosFrameView? _frame;
   CosmosShaderAssets? _shaders;
@@ -70,12 +75,16 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
   double _elapsedSeconds = 0.0;
   double _fps = 120.0;
   double _hudUpdateAccumSec = 0.0;
+  double _remoteSyncAccumSec = 0.0;
   double _displayFps = 120.0;
   double _displayQueryMs = 0.0;
   int _repaintEpoch = 0;
 
   double _gestureStartZoom = 0.68;
   Offset? _lastFocalPoint;
+  Offset? _scaleStartFocal;
+  int? _draggingStarId;
+  bool _dragMoved = false;
 
   bool _animatingCamera = false;
   Offset _targetPan = Offset.zero;
@@ -83,6 +92,17 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
 
   bool _telemetryExpanded = false;
   bool _hoveringNode = false;
+
+  // Slice 4: `/` Instant Search Warp state
+  bool _searchMode = false;
+  List<SearchHitItem> _searchHits = const <SearchHitItem>[];
+  int _selectedSearchIndex = 0;
+
+  // Slice 4: Vimium 2-char Jump Hint state (`f` in nav mode)
+  bool _vimiumActive = false;
+  List<VimiumHintOverlay> _vimiumHints = const <VimiumHintOverlay>[];
+  String _vimiumPrefix = '';
+  Size _lastViewportSize = const Size(1280, 800);
 
   @override
   void initState() {
@@ -182,6 +202,16 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
       final double phase = elapsed.inMilliseconds * 0.0018;
       _frame = _dataSource.stepTick(phase);
       needsPaint = true;
+
+      if (_frame!.physicsActive && _draggingStarId == null) {
+        _remoteSyncAccumSec += dtSec;
+        if (_remoteSyncAccumSec >= 0.05) {
+          _remoteSyncAccumSec = 0.0;
+          _pollRemotePhysics();
+        }
+      } else {
+        _remoteSyncAccumSec = 0.0;
+      }
     }
 
     _hudUpdateAccumSec += dtSec;
@@ -200,6 +230,17 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
         _repaintEpoch++;
       });
     }
+  }
+
+  Future<void> _pollRemotePhysics() async {
+    final CosmosFrameView synced = await _dataSource.syncRemoteIfActive();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _frame = synced;
+      _repaintEpoch++;
+    });
   }
 
   void _flyToWorld(double wx, double wy, {double? minZoom}) {
@@ -273,6 +314,19 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
     });
   }
 
+  Future<void> _handleDeleteStar(int starId) async {
+    final CosmosFrameView nextFrame = await _dataSource.deleteStar(starId);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _frame = nextFrame;
+      _selectedDoc = null;
+      _displayQueryMs = nextFrame.lastQueryMs;
+      _repaintEpoch++;
+    });
+  }
+
   Future<void> _handleSelectStar(int? starId, {bool fly = false}) async {
     final (CosmosFrameView nextFrame, StarDocumentModel? doc) =
         await _dataSource.selectStar(starId);
@@ -299,11 +353,216 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
     setState(() {
       _frame = seeded;
       _selectedDoc = null;
+      _searchMode = false;
+      _searchHits = const <SearchHitItem>[];
+      _vimiumActive = false;
+      _vimiumHints = const <VimiumHintOverlay>[];
       _targetPan = Offset.zero;
       _targetZoom = 0.34;
       _animatingCamera = true;
       _repaintEpoch++;
     });
+  }
+
+  // --- Slice 4: `/` Instant Search Warp ---
+  void _openSearchMode() {
+    setState(() {
+      _vimiumActive = false;
+      _vimiumHints = const <VimiumHintOverlay>[];
+      _vimiumPrefix = '';
+      _searchMode = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _searchFocus.requestFocus();
+      }
+    });
+  }
+
+  Future<void> _closeSearchMode() async {
+    _searchController.clear();
+    final (CosmosFrameView cleared, _) =
+        await _dataSource.applySearchQuery('');
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _searchMode = false;
+      _searchHits = const <SearchHitItem>[];
+      _selectedSearchIndex = 0;
+      _frame = cleared;
+      _repaintEpoch++;
+    });
+    _navFocus.requestFocus();
+  }
+
+  Future<void> _handleSearchQueryChanged(String query) async {
+    final (CosmosFrameView nextFrame, List<SearchHitItem> hits) =
+        await _dataSource.applySearchQuery(query);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _frame = nextFrame;
+      _searchHits = hits;
+      _selectedSearchIndex = 0;
+      _displayQueryMs = nextFrame.lastQueryMs;
+      _repaintEpoch++;
+    });
+    if (hits.isNotEmpty) {
+      _flyToWorld(hits.first.posX, hits.first.posY, minZoom: 0.72);
+    }
+  }
+
+  void _moveSearchSelection(int delta) {
+    if (_searchHits.isEmpty) {
+      return;
+    }
+    final int next = (_selectedSearchIndex + delta) % _searchHits.length;
+    final int wrapped = next < 0 ? next + _searchHits.length : next;
+    final SearchHitItem item = _searchHits[wrapped];
+    setState(() {
+      _selectedSearchIndex = wrapped;
+    });
+    _flyToWorld(item.posX, item.posY, minZoom: 0.76);
+  }
+
+  Future<void> _warpToSearchHit(SearchHitItem hit) async {
+    _searchController.clear();
+    await _dataSource.applySearchQuery('');
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _searchMode = false;
+      _searchHits = const <SearchHitItem>[];
+      _selectedSearchIndex = 0;
+    });
+    _navFocus.requestFocus();
+    await _handleSelectStar(hit.starId, fly: true);
+  }
+
+  Future<void> _confirmSearchSelection() async {
+    if (_searchHits.isEmpty) {
+      await _closeSearchMode();
+      return;
+    }
+    final int idx = _selectedSearchIndex.clamp(0, _searchHits.length - 1);
+    await _warpToSearchHit(_searchHits[idx]);
+  }
+
+  // --- Slice 4: Vimium 2-Char Jump Hints (`f` key) ---
+  void _enterVimiumJumpMode() {
+    final CosmosFrameView? frame = _frame;
+    if (frame == null || frame.starCount == 0) {
+      return;
+    }
+    final Rect bounds =
+        _camera.visibleWorldRect(_lastViewportSize, screenMargin: -24.0);
+    final Float32List stars = frame.starBuffer;
+    final List<StarLabelItem> labels = frame.starLabels;
+    final int maxHints =
+        _kVimiumAlphabet.length * _kVimiumAlphabet.length; // 400 codes
+
+    final List<VimiumHintOverlay> generated = <VimiumHintOverlay>[];
+    final int limit = math.min(frame.starCount, labels.length);
+    for (int i = 0; i < limit && generated.length < maxHints; i++) {
+      final int base = i * kStarStride;
+      final double wx = stars[base];
+      final double wy = stars[base + 1];
+      if (!bounds.contains(Offset(wx, wy))) {
+        continue;
+      }
+      final int n = generated.length;
+      final String c1 = _kVimiumAlphabet[n ~/ _kVimiumAlphabet.length];
+      final String c2 = _kVimiumAlphabet[n % _kVimiumAlphabet.length];
+      generated.add(
+        VimiumHintOverlay(
+          code: '$c1$c2',
+          starId: labels[i].id,
+          worldX: wx,
+          worldY: wy,
+        ),
+      );
+    }
+
+    if (generated.isEmpty) {
+      return;
+    }
+    setState(() {
+      _vimiumActive = true;
+      _vimiumHints = generated;
+      _vimiumPrefix = '';
+      _repaintEpoch++;
+    });
+  }
+
+  void _cancelVimiumMode() {
+    setState(() {
+      _vimiumActive = false;
+      _vimiumHints = const <VimiumHintOverlay>[];
+      _vimiumPrefix = '';
+      _repaintEpoch++;
+    });
+  }
+
+  bool _handleVimiumKeystroke(KeyEvent event) {
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      _cancelVimiumMode();
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.backspace) {
+      if (_vimiumPrefix.isNotEmpty) {
+        setState(() {
+          _vimiumPrefix = '';
+          _repaintEpoch++;
+        });
+      } else {
+        _cancelVimiumMode();
+      }
+      return true;
+    }
+
+    final String? rawChar = event.character;
+    String? letter;
+    if (rawChar != null && rawChar.length == 1) {
+      final String upper = rawChar.toUpperCase();
+      if (RegExp(r'^[A-Z]$').hasMatch(upper)) {
+        letter = upper;
+      }
+    }
+    if (letter == null) {
+      return false;
+    }
+
+    final String candidate = '$_vimiumPrefix$letter';
+    if (candidate.length == 1) {
+      final bool anyStarts = _vimiumHints.any(
+        (VimiumHintOverlay h) => h.code.startsWith(candidate),
+      );
+      if (anyStarts) {
+        setState(() {
+          _vimiumPrefix = candidate;
+          _repaintEpoch++;
+        });
+      } else {
+        _cancelVimiumMode();
+      }
+      return true;
+    }
+
+    VimiumHintOverlay? match;
+    for (final VimiumHintOverlay h in _vimiumHints) {
+      if (h.code == candidate) {
+        match = h;
+        break;
+      }
+    }
+    _cancelVimiumMode();
+    if (match != null) {
+      _handleSelectStar(match.starId, fly: true);
+    }
+    return true;
   }
 
   int? _hitTestStar(Offset localPos, Size viewport) {
@@ -319,7 +578,6 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
 
     final double spriteDiameter =
         computeUniformNodeSpriteDiameter(zoom, frame.starCount);
-    // Generous touch/click target (>= 38px radius around center, covering entire rotating ring + margin)
     final double hitRadius = math.max(38.0, spriteDiameter * 0.62);
 
     int? bestId;
@@ -354,7 +612,15 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
         pressed.contains(LogicalKeyboardKey.controlRight);
 
     if (cmdOrCtrl && event.logicalKey == LogicalKeyboardKey.keyK) {
+      if (_searchMode) {
+        _closeSearchMode();
+      }
       _captureFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+
+    if (cmdOrCtrl && event.logicalKey == LogicalKeyboardKey.keyF) {
+      _openSearchMode();
       return KeyEventResult.handled;
     }
 
@@ -365,13 +631,36 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
       return KeyEventResult.handled;
     }
 
-    if (_captureFocus.hasFocus) {
+    if (_captureFocus.hasFocus || _searchFocus.hasFocus) {
       return KeyEventResult.ignored;
     }
 
-    if (event.logicalKey == LogicalKeyboardKey.escape && _selectedDoc != null) {
-      _handleSelectStar(null);
+    if (_vimiumActive) {
+      return _handleVimiumKeystroke(event)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.slash ||
+        event.character == '/') {
+      _openSearchMode();
       return KeyEventResult.handled;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.keyF) {
+      _enterVimiumJumpMode();
+      return KeyEventResult.handled;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_searchMode) {
+        _closeSearchMode();
+        return KeyEventResult.handled;
+      }
+      if (_selectedDoc != null) {
+        _handleSelectStar(null);
+        return KeyEventResult.handled;
+      }
     }
     if (event.logicalKey == LogicalKeyboardKey.space) {
       _triggerZoomReset();
@@ -390,6 +679,8 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
     _ticker?.dispose();
     _navFocus.dispose();
     _captureFocus.dispose();
+    _searchFocus.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -410,16 +701,19 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
               constraints.maxWidth,
               constraints.maxHeight,
             );
+            _lastViewportSize = viewport;
             final bool isMobile = viewport.width < 700.0;
 
             return Stack(
               fit: StackFit.expand,
               children: <Widget>[
-                // 1. Single-Pass GPU Cosmos Canvas
+                // 1. Single-Pass GPU Cosmos Canvas (with Interactive Node Dragging + Pan/Zoom)
                 MouseRegion(
-                  cursor: _hoveringNode
-                      ? SystemMouseCursors.click
-                      : SystemMouseCursors.basic,
+                  cursor: _draggingStarId != null
+                      ? SystemMouseCursors.grabbing
+                      : (_hoveringNode
+                          ? SystemMouseCursors.click
+                          : SystemMouseCursors.basic),
                   onHover: isMobile
                       ? null
                       : (PointerHoverEvent e) {
@@ -451,12 +745,28 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTapUp: (TapUpDetails details) {
+                        if (_vimiumActive) {
+                          _cancelVimiumMode();
+                        }
                         final int? hitId =
                             _hitTestStar(details.localPosition, viewport);
                         if (hitId != null) {
                           FocusScope.of(context).unfocus();
                           _navFocus.requestFocus();
-                          _handleSelectStar(hitId, fly: true);
+                          if (_searchMode) {
+                            _searchController.clear();
+                            _dataSource.applySearchQuery('').then((_) {
+                              if (mounted) {
+                                setState(() {
+                                  _searchMode = false;
+                                  _searchHits = const <SearchHitItem>[];
+                                });
+                              }
+                              _handleSelectStar(hitId, fly: true);
+                            });
+                          } else {
+                            _handleSelectStar(hitId, fly: true);
+                          }
                         } else {
                           if (isMobile && _captureFocus.hasFocus) {
                             _captureFocus.unfocus();
@@ -470,12 +780,48 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                         _animatingCamera = false;
                         _gestureStartZoom = _camera.zoom;
                         _lastFocalPoint = details.localFocalPoint;
+                        _scaleStartFocal = details.localFocalPoint;
+                        _dragMoved = false;
+                        if (details.pointerCount == 1) {
+                          _draggingStarId =
+                              _hitTestStar(details.localFocalPoint, viewport);
+                        } else {
+                          _draggingStarId = null;
+                        }
                       },
                       onScaleUpdate: (ScaleUpdateDetails details) {
                         final Offset focal = details.localFocalPoint;
                         final Offset prevFocal = _lastFocalPoint ?? focal;
                         final Offset panDelta = focal - prevFocal;
                         _lastFocalPoint = focal;
+
+                        if (details.pointerCount > 1 &&
+                            _draggingStarId != null) {
+                          final int releaseId = _draggingStarId!;
+                          _draggingStarId = null;
+                          _dragMoved = false;
+                          _dataSource.endDragStar(releaseId);
+                        }
+
+                        if (_draggingStarId != null &&
+                            details.pointerCount == 1) {
+                          final double dist =
+                              (focal - (_scaleStartFocal ?? focal)).distance;
+                          if (dist > 4.0 || _dragMoved) {
+                            _dragMoved = true;
+                            final Offset worldPos =
+                                _camera.screenToWorld(focal, viewport);
+                            _dataSource.dragStar(
+                              _draggingStarId!,
+                              worldPos.dx,
+                              worldPos.dy,
+                            );
+                            setState(() {
+                              _repaintEpoch++;
+                            });
+                          }
+                          return;
+                        }
 
                         setState(() {
                           _camera.panBy(panDelta);
@@ -489,6 +835,26 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                           _repaintEpoch++;
                         });
                       },
+                      onScaleEnd: (ScaleEndDetails details) async {
+                        final int? draggedId = _draggingStarId;
+                        final bool moved = _dragMoved;
+                        _draggingStarId = null;
+                        _dragMoved = false;
+                        if (draggedId != null) {
+                          if (moved) {
+                            final CosmosFrameView settled =
+                                await _dataSource.endDragStar(draggedId);
+                            if (mounted) {
+                              setState(() {
+                                _frame = settled;
+                                _repaintEpoch++;
+                              });
+                            }
+                          } else {
+                            await _handleSelectStar(draggedId, fly: true);
+                          }
+                        }
+                      },
                       child: frame == null
                           ? const ColoredBox(color: EnumaTokens.voidBlack)
                           : CustomPaint(
@@ -501,6 +867,8 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                                 scratch: _scratch,
                                 elapsedSeconds: _elapsedSeconds,
                                 repaintEpoch: _repaintEpoch,
+                                vimiumHints: _vimiumHints,
+                                vimiumPrefix: _vimiumPrefix,
                               ),
                               size: viewport,
                             ),
@@ -508,7 +876,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                   ),
                 ),
 
-                // 2. Subtle Top-Right Telemetry HUD
+                // 2. Subtle Top-Right Rounded Telemetry HUD + `/ 검색` Trigger Pill
                 SafeArea(
                   child: Align(
                     alignment: Alignment.topRight,
@@ -520,10 +888,18 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                         queryMs: _displayQueryMs,
                         fps: _displayFps,
                         expanded: _telemetryExpanded,
+                        searchActive: _searchMode,
                         onToggle: () {
                           setState(() {
                             _telemetryExpanded = !_telemetryExpanded;
                           });
+                        },
+                        onOpenSearch: () {
+                          if (_searchMode) {
+                            _closeSearchMode();
+                          } else {
+                            _openSearchMode();
+                          }
                         },
                         onSeed10k: _handleSeed10k,
                       ),
@@ -531,14 +907,82 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                   ),
                 ),
 
-                // 3. Desktop Top-Center Auto-Expanding Quick Capture HUD
-                if (!isMobile)
+                // 2B. Vimium Jump Hint Mode Rounded Status Pill
+                if (_vimiumActive)
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 10.0, left: 14.0),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12.0,
+                            vertical: 5.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: EnumaTokens.hudElevated,
+                            borderRadius:
+                                BorderRadius.circular(EnumaTokens.pillRadius),
+                            border: Border.all(
+                              color: const Color(0x99F59E0B),
+                              width: 1.0,
+                            ),
+                          ),
+                          child: Text(
+                            _vimiumPrefix.isEmpty
+                                ? 'JUMP · 두 글자 코드 입력 (ESC 취소)'
+                                : 'JUMP [ $_vimiumPrefix _ ]',
+                            style: const TextStyle(
+                              color: EnumaTokens.starGold,
+                              fontFamily: EnumaTokens.monoFont,
+                              fontFamilyFallback: EnumaTokens.monoFallback,
+                              fontSize: 11.0,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // 3A. `/` Instant Search Warp Bar (Top-Center Rounded Capsule)
+                if (_searchMode)
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          top: isMobile ? 46.0 : 40.0,
+                          left: 14.0,
+                          right: 14.0,
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 580.0),
+                          child: SearchWarpBar(
+                            controller: _searchController,
+                            focusNode: _searchFocus,
+                            hits: _searchHits,
+                            selectedIndex: _selectedSearchIndex,
+                            queryMs: _displayQueryMs,
+                            onQueryChanged: _handleSearchQueryChanged,
+                            onMoveSelection: _moveSearchSelection,
+                            onConfirmSelection: _confirmSearchSelection,
+                            onTapHit: _warpToSearchHit,
+                            onClose: _closeSearchMode,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // 3B. Desktop Top-Center Auto-Expanding Rounded Quick Capture HUD
+                if (!isMobile && !_searchMode)
                   SafeArea(
                     child: Align(
                       alignment: Alignment.topCenter,
                       child: Padding(
                         padding: const EdgeInsets.only(
-                          top: 38.0,
+                          top: 40.0,
                           left: 20.0,
                           right: 20.0,
                         ),
@@ -560,12 +1004,12 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                     ),
                   ),
 
-                // 4. Star Document Reader / Live Color Picker / Editor Sheet
+                // 4. Rounded Star Document Reader / Live Color Picker / Editor / Delete Sheet
                 if (_selectedDoc != null)
                   isMobile
                       ? Positioned(
-                          left: 8.0,
-                          right: 8.0,
+                          left: 10.0,
+                          right: 10.0,
                           bottom: math.max(12.0, keyboardInset + 8.0),
                           height: viewport.height * 0.58,
                           child: SafeArea(
@@ -579,6 +1023,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                               onClose: () => _handleSelectStar(null),
                               onSave: _handleUpdateDocument,
                               onColorChange: _handleChangeNodeColor,
+                              onDelete: _handleDeleteStar,
                               onJumpToStar: (int id) =>
                                   _handleSelectStar(id, fly: true),
                             ),
@@ -589,9 +1034,9 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                             alignment: Alignment.centerRight,
                             child: Padding(
                               padding: const EdgeInsets.only(
-                                top: 44.0,
-                                right: 12.0,
-                                bottom: 12.0,
+                                top: 48.0,
+                                right: 14.0,
+                                bottom: 14.0,
                               ),
                               child: SizedBox(
                                 width: 440.0,
@@ -604,6 +1049,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                                   onClose: () => _handleSelectStar(null),
                                   onSave: _handleUpdateDocument,
                                   onColorChange: _handleChangeNodeColor,
+                                  onDelete: _handleDeleteStar,
                                   onJumpToStar: (int id) =>
                                       _handleSelectStar(id, fly: true),
                                 ),
@@ -612,11 +1058,11 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                           ),
                         ),
 
-                // 5. Mobile Bottom Thumb Dock Quick Capture
-                if (isMobile && _selectedDoc == null)
+                // 5. Mobile Bottom Thumb Dock Rounded Quick Capture
+                if (isMobile && _selectedDoc == null && !_searchMode)
                   Positioned(
-                    left: 10.0,
-                    right: 10.0,
+                    left: 12.0,
+                    right: 12.0,
                     bottom: keyboardInset > 0 ? keyboardInset + 8.0 : 12.0,
                     child: SafeArea(
                       top: false,

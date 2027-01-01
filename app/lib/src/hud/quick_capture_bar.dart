@@ -62,8 +62,8 @@ class _ColorSwatchDot extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Container(
-          width: 22.0,
-          height: 22.0,
+          width: 24.0,
+          height: 24.0,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
@@ -75,8 +75,8 @@ class _ColorSwatchDot extends StatelessWidget {
             ),
           ),
           child: Container(
-            width: 14.0,
-            height: 14.0,
+            width: 15.0,
+            height: 15.0,
             alignment: Alignment.center,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
@@ -100,7 +100,7 @@ class _ColorSwatchDot extends StatelessWidget {
   }
 }
 
-/// Auto-expanding Quick Capture HUD bar with per-node custom color picker.
+/// Auto-expanding rounded Quick Capture HUD bar with per-node custom color picker.
 class QuickCaptureBar extends StatefulWidget {
   final FocusNode focusNode;
   final bool isMobileLayout;
@@ -331,21 +331,22 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
           });
         },
         child: Container(
-          width: 22.0,
-          height: 22.0,
+          width: 26.0,
+          height: 26.0,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
+            color: const Color(0x55080D14),
             border: Border.all(
               color: _selectedColorRgb != null
                   ? previewColor
                   : const Color(0x8894A3B8),
-              width: 1.2,
+              width: 1.3,
             ),
           ),
           child: Container(
-            width: 10.0,
-            height: 10.0,
+            width: 11.0,
+            height: 11.0,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: previewColor,
@@ -360,6 +361,8 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
   Widget build(BuildContext context) {
     final bool multi = _isMultiLine;
     final bool hasText = _controller.text.trim().isNotEmpty;
+    final double barRadius =
+        multi ? EnumaTokens.barExpandedRadius : EnumaTokens.barRadius;
 
     return GestureDetector(
       onVerticalDragEnd: widget.isMobileLayout
@@ -375,14 +378,25 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
         children: <Widget>[
           if (_showColorPalette)
             Container(
-              margin: const EdgeInsets.only(bottom: 6.0),
+              margin: const EdgeInsets.only(bottom: 8.0),
               padding: const EdgeInsets.symmetric(
-                horizontal: 10.0,
-                vertical: 7.0,
+                horizontal: 14.0,
+                vertical: 9.0,
               ),
               decoration: BoxDecoration(
                 color: EnumaTokens.hudElevated,
-                border: Border.all(color: EnumaTokens.hairlineActive, width: 1.0),
+                borderRadius: BorderRadius.circular(18.0),
+                border: Border.all(
+                  color: EnumaTokens.hairlineActive,
+                  width: 1.0,
+                ),
+                boxShadow: const <BoxShadow>[
+                  BoxShadow(
+                    color: Color(0x66000000),
+                    blurRadius: 16.0,
+                    offset: Offset(0, 6),
+                  ),
+                ],
               ),
               child: NodeColorPaletteRow(
                 selectedRgb: _selectedColorRgb,
@@ -397,166 +411,174 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
             ),
           if (widget.isMobileLayout && (_hasFocus || hasText)) ...<Widget>[
             Padding(
-              padding: const EdgeInsets.only(bottom: 6.0),
+              padding: const EdgeInsets.only(bottom: 8.0),
               child: _buildQuickChips(),
             ),
           ],
-          CustomPaint(
-            foregroundPainter: _CornerReticlePainter(active: _hasFocus),
-            child: Container(
-              constraints: BoxConstraints(
-                maxHeight: multi ? 300.0 : 56.0,
+          Container(
+            key: const ValueKey<String>('enuma-quick-capture-shell'),
+            constraints: BoxConstraints(
+              maxHeight: multi ? 300.0 : 58.0,
+            ),
+            decoration: BoxDecoration(
+              color: EnumaTokens.hudSurface,
+              borderRadius: BorderRadius.circular(barRadius),
+              border: Border.all(
+                color: _hasFocus
+                    ? EnumaTokens.hairlineActive
+                    : EnumaTokens.hairline,
+                width: 1.1,
               ),
-              decoration: BoxDecoration(
-                color: EnumaTokens.hudSurface,
-                border: Border.all(
-                  color: _hasFocus
-                      ? EnumaTokens.hairlineActive
-                      : EnumaTokens.hairline,
-                  width: 1.0,
+              boxShadow: const <BoxShadow>[
+                BoxShadow(
+                  color: Color(0x70000000),
+                  blurRadius: 22.0,
+                  offset: Offset(0, 8),
                 ),
-              ),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10.0,
-                vertical: 6.0,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Flexible(
-                    child: Row(
-                      crossAxisAlignment: multi
-                          ? CrossAxisAlignment.start
-                          : CrossAxisAlignment.center,
-                      children: <Widget>[
-                        Padding(
-                          padding: EdgeInsets.only(top: multi ? 3.0 : 0.0),
-                          child: _buildColorTriggerButton(),
-                        ),
-                        const SizedBox(width: 8.0),
-                        Expanded(
-                          child: Focus(
-                            onKeyEvent: _handleInputKey,
-                            child: TextField(
-                              key: const ValueKey<String>(
-                                'enuma-quick-capture-input',
+              ],
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: multi ? 14.0 : 12.0,
+              vertical: multi ? 10.0 : 7.0,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Flexible(
+                  child: Row(
+                    crossAxisAlignment: multi
+                        ? CrossAxisAlignment.start
+                        : CrossAxisAlignment.center,
+                    children: <Widget>[
+                      Padding(
+                        padding: EdgeInsets.only(top: multi ? 2.0 : 0.0),
+                        child: _buildColorTriggerButton(),
+                      ),
+                      const SizedBox(width: 10.0),
+                      Expanded(
+                        child: Focus(
+                          onKeyEvent: _handleInputKey,
+                          child: TextField(
+                            key: const ValueKey<String>(
+                              'enuma-quick-capture-input',
+                            ),
+                            controller: _controller,
+                            focusNode: widget.focusNode,
+                            autofocus: !widget.isMobileLayout,
+                            minLines: multi ? 3 : 1,
+                            maxLines: multi ? 10 : null,
+                            keyboardType: TextInputType.multiline,
+                            textInputAction: multi || widget.isMobileLayout
+                                ? TextInputAction.newline
+                                : TextInputAction.send,
+                            onSubmitted: (_) {
+                              if (!multi && !widget.isMobileLayout) {
+                                _submit();
+                              }
+                            },
+                            style: const TextStyle(
+                              color: EnumaTokens.textPrimary,
+                              fontFamily: EnumaTokens.monoFont,
+                              fontFamilyFallback: EnumaTokens.monoFallback,
+                              fontSize: 13.0,
+                              height: 1.45,
+                            ),
+                            cursorColor: EnumaTokens.starGold,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              border: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 4.0,
                               ),
-                              controller: _controller,
-                              focusNode: widget.focusNode,
-                              autofocus: !widget.isMobileLayout,
-                              minLines: multi ? 3 : 1,
-                              maxLines: multi ? 10 : null,
-                              keyboardType: TextInputType.multiline,
-                              textInputAction: multi || widget.isMobileLayout
-                                  ? TextInputAction.newline
-                                  : TextInputAction.send,
-                              onSubmitted: (_) {
-                                if (!multi && !widget.isMobileLayout) {
-                                  _submit();
-                                }
-                              },
-                              style: const TextStyle(
-                                color: EnumaTokens.textPrimary,
+                              hintText: multi
+                                  ? '마크다운 문서를 작성하세요... (첫 줄 제목 · [[성단]] · #태그)'
+                                  : '생각 점화... [[성단]] #태그 (좌측 원으로 색상 지정)',
+                              hintStyle: const TextStyle(
+                                color: EnumaTokens.textMuted,
                                 fontFamily: EnumaTokens.monoFont,
                                 fontFamilyFallback: EnumaTokens.monoFallback,
-                                fontSize: 13.0,
-                                height: 1.45,
-                              ),
-                              cursorColor: EnumaTokens.starGold,
-                              decoration: InputDecoration(
-                                isDense: true,
-                                border: InputBorder.none,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  vertical: 4.0,
-                                ),
-                                hintText: multi
-                                    ? '마크다운 문서를 작성하세요... (첫 줄 제목 · [[성단]] · #태그)'
-                                    : '생각 점화... [[성단]] #태그 (좌측 원으로 색상 지정)',
-                                hintStyle: const TextStyle(
-                                  color: EnumaTokens.textMuted,
-                                  fontFamily: EnumaTokens.monoFont,
-                                  fontFamilyFallback: EnumaTokens.monoFallback,
-                                  fontSize: 12.5,
-                                ),
+                                fontSize: 12.5,
                               ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6.0),
-                        Tooltip(
-                          message: multi ? '한 줄 모드로 축소' : '멀티라인 문서 모드로 확장',
-                          child: InkWell(
-                            onTap: () {
-                              setState(() {
-                                _manualExpanded = !multi;
-                              });
-                              widget.focusNode.requestFocus();
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.all(4.0),
-                              child: Icon(
-                                multi
-                                    ? Icons.close_fullscreen
-                                    : Icons.open_in_full,
-                                size: 14.0,
-                                color: EnumaTokens.textSecondary,
-                              ),
+                      ),
+                      const SizedBox(width: 6.0),
+                      Tooltip(
+                        message: multi ? '한 줄 모드로 축소' : '멀티라인 문서 모드로 확장',
+                        child: InkWell(
+                          borderRadius:
+                              BorderRadius.circular(EnumaTokens.pillRadius),
+                          onTap: () {
+                            setState(() {
+                              _manualExpanded = !multi;
+                            });
+                            widget.focusNode.requestFocus();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.all(6.0),
+                            child: Icon(
+                              multi
+                                  ? Icons.close_fullscreen
+                                  : Icons.open_in_full,
+                              size: 14.5,
+                              color: EnumaTokens.textSecondary,
                             ),
                           ),
                         ),
-                        if (!multi) ...<Widget>[
-                          const SizedBox(width: 4.0),
-                          _IgniteButton(
-                            key: const ValueKey<String>('enuma-ignite-button'),
-                            enabled: hasText && !_submitting,
-                            label: widget.isMobileLayout ? '↑' : '점화',
-                            onTap: _submit,
+                      ),
+                      if (!multi) ...<Widget>[
+                        const SizedBox(width: 4.0),
+                        _IgniteButton(
+                          key: const ValueKey<String>('enuma-ignite-button'),
+                          enabled: hasText && !_submitting,
+                          label: widget.isMobileLayout ? '↑' : '점화',
+                          onTap: _submit,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (multi) ...<Widget>[
+                  const SizedBox(height: 8.0),
+                  Container(
+                    padding: const EdgeInsets.only(top: 8.0),
+                    decoration: const BoxDecoration(
+                      border: Border(
+                        top: BorderSide(
+                          color: EnumaTokens.hairline,
+                          width: 1.0,
+                        ),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        if (!widget.isMobileLayout)
+                          Expanded(child: _buildQuickChips())
+                        else
+                          const Text(
+                            'DOCUMENT NODE',
+                            style: TextStyle(
+                              color: EnumaTokens.textMuted,
+                              fontFamily: EnumaTokens.monoFont,
+                              fontSize: 11.0,
+                            ),
                           ),
-                        ],
+                        const SizedBox(width: 8.0),
+                        _IgniteButton(
+                          key: const ValueKey<String>('enuma-ignite-button'),
+                          enabled: hasText && !_submitting,
+                          label: widget.isMobileLayout
+                              ? '점화 ↑'
+                              : '점화 ⌘+ENTER',
+                          onTap: _submit,
+                        ),
                       ],
                     ),
                   ),
-                  if (multi) ...<Widget>[
-                    const SizedBox(height: 6.0),
-                    Container(
-                      padding: const EdgeInsets.only(top: 6.0),
-                      decoration: const BoxDecoration(
-                        border: Border(
-                          top: BorderSide(
-                            color: EnumaTokens.hairline,
-                            width: 1.0,
-                          ),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: <Widget>[
-                          if (!widget.isMobileLayout)
-                            Expanded(child: _buildQuickChips())
-                          else
-                            const Text(
-                              'DOCUMENT NODE',
-                              style: TextStyle(
-                                color: EnumaTokens.textMuted,
-                                fontFamily: EnumaTokens.monoFont,
-                                fontSize: 11.0,
-                              ),
-                            ),
-                          const SizedBox(width: 8.0),
-                          _IgniteButton(
-                            key: const ValueKey<String>('enuma-ignite-button'),
-                            enabled: hasText && !_submitting,
-                            label: widget.isMobileLayout
-                                ? '점화 ↑'
-                                : '점화 ⌘+ENTER',
-                            onTap: _submit,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
                 ],
-              ),
+              ],
             ),
           ),
         ],
@@ -581,11 +603,12 @@ class _SyntaxChip extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7.0, vertical: 3.0),
+        padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 4.5),
         decoration: BoxDecoration(
-          color: const Color(0xCC080C12),
+          color: const Color(0xD80A0F18),
+          borderRadius: BorderRadius.circular(EnumaTokens.pillRadius),
           border: Border.all(
-            color: accent ? const Color(0x66F59E0B) : EnumaTokens.hairline,
+            color: accent ? const Color(0x77F59E0B) : EnumaTokens.hairline,
             width: 1.0,
           ),
         ),
@@ -620,11 +643,12 @@ class _IgniteButton extends StatelessWidget {
     return GestureDetector(
       onTap: enabled ? onTap : null,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
+        padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 5.5),
         decoration: BoxDecoration(
-          color: enabled ? const Color(0x26F59E0B) : const Color(0x00000000),
+          color: enabled ? const Color(0x2CF59E0B) : const Color(0x1494A3B8),
+          borderRadius: BorderRadius.circular(EnumaTokens.pillRadius),
           border: Border.all(
-            color: enabled ? const Color(0x88F59E0B) : EnumaTokens.hairline,
+            color: enabled ? const Color(0x99F59E0B) : EnumaTokens.hairline,
             width: 1.0,
           ),
         ),
@@ -634,47 +658,11 @@ class _IgniteButton extends StatelessWidget {
             color: enabled ? EnumaTokens.starGold : EnumaTokens.textMuted,
             fontFamily: EnumaTokens.monoFont,
             fontFamilyFallback: EnumaTokens.monoFallback,
-            fontSize: 11.0,
+            fontSize: 11.5,
             fontWeight: FontWeight.w600,
           ),
         ),
       ),
     );
   }
-}
-
-class _CornerReticlePainter extends CustomPainter {
-  final bool active;
-
-  const _CornerReticlePainter({required this.active});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Paint p = Paint()
-      ..color = active ? EnumaTokens.starGold : const Color(0x6694A3B8)
-      ..strokeWidth = 1.0
-      ..style = PaintingStyle.stroke;
-
-    const double len = 6.0;
-    canvas.drawLine(Offset.zero, const Offset(len, 0), p);
-    canvas.drawLine(Offset.zero, const Offset(0, len), p);
-    canvas.drawLine(Offset(size.width - len, 0), Offset(size.width, 0), p);
-    canvas.drawLine(Offset(size.width, 0), Offset(size.width, len), p);
-    canvas.drawLine(Offset(0, size.height - len), Offset(0, size.height), p);
-    canvas.drawLine(Offset(0, size.height), Offset(len, size.height), p);
-    canvas.drawLine(
-      Offset(size.width - len, size.height),
-      Offset(size.width, size.height),
-      p,
-    );
-    canvas.drawLine(
-      Offset(size.width, size.height - len),
-      Offset(size.width, size.height),
-      p,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _CornerReticlePainter oldDelegate) =>
-      oldDelegate.active != active;
 }

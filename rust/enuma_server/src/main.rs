@@ -1,4 +1,4 @@
-use enuma_core::cosmos::{configure_db_path, global_engine, CosmosEngine};
+use enuma_core::cosmos::{configure_db_path, global_engine, CosmosEngine, SearchHitRecord};
 use enuma_core::db::StarDocumentRecord;
 use std::env;
 use std::fs;
@@ -7,6 +7,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 struct ServerConfig {
@@ -111,7 +112,8 @@ fn parse_optional_color_param(query: &str) -> Option<u32> {
                 if trimmed.is_empty() || trimmed == "auto" {
                     return None;
                 }
-                if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+                if let Some(hex) =
+                    trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
                 {
                     return u32::from_str_radix(hex, 16).ok().map(|c| c & 0x00FF_FFFF);
                 }
@@ -120,6 +122,23 @@ fn parse_optional_color_param(query: &str) -> Option<u32> {
         }
     }
     None
+}
+
+fn serialize_search_hits_json(hits: &[SearchHitRecord]) -> String {
+    let items: Vec<String> = hits
+        .iter()
+        .map(|h| {
+            format!(
+                r#"{{"star_id":{},"title":"{}","constellation_name":"{}","pos_x":{:.3},"pos_y":{:.3}}}"#,
+                h.star_id,
+                json_escape(&h.title),
+                json_escape(&h.constellation_name),
+                h.pos_x,
+                h.pos_y
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
 }
 
 fn serialize_star_doc_json(d: &StarDocumentRecord) -> String {
@@ -221,7 +240,7 @@ fn write_response(
     cache_control: &str,
 ) {
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -276,13 +295,15 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let t = guard.telemetry();
             let body = format!(
-                r#"{{"status":"ok","service":"enuma","stars":{},"synapses":{},"pulse_synapses":{},"generation":{},"last_tick_micros":{},"last_query_micros":{},"db":"{}"}}"#,
+                r#"{{"status":"ok","service":"enuma","stars":{},"synapses":{},"pulse_synapses":{},"generation":{},"last_tick_micros":{},"last_query_micros":{},"physics_active":{},"search_active":{},"db":"{}"}}"#,
                 t.star_count,
                 t.synapse_count,
                 t.pulse_synapse_count,
                 t.generation,
                 t.last_tick_micros,
                 t.last_query_micros,
+                t.physics_active,
+                t.search_active,
                 json_escape(&cfg.db_path.display().to_string())
             );
             write_response(
@@ -370,6 +391,37 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 "no-store",
             );
         }
+        ("POST", "/api/v1/search") => {
+            let raw_query = String::from_utf8_lossy(&body_bytes);
+            let res = {
+                let mut guard = global_engine()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.apply_search_query(&raw_query)
+            };
+            match res {
+                Ok(hits) => {
+                    let json = serialize_search_hits_json(&hits);
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                        "no-store",
+                    );
+                }
+                Err(err) => {
+                    let json = format!(r#"{{"error":"{}"}}"#, json_escape(&err));
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                        "no-store",
+                    );
+                }
+            }
+        }
         ("POST", "/api/v1/stars") => {
             let raw_text = String::from_utf8_lossy(&body_bytes);
             let color_opt = parse_optional_color_param(query_str);
@@ -419,6 +471,54 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
         }
         _ if path.starts_with("/api/v1/stars/") => {
             let suffix = path.trim_start_matches("/api/v1/stars/");
+
+            if let Some(id_part) = suffix.strip_suffix("/drag") {
+                if method != "POST" {
+                    write_response(
+                        &mut stream,
+                        "405 Method Not Allowed",
+                        "application/json; charset=utf-8",
+                        br#"{"error":"method not allowed"}"#,
+                        "no-store",
+                    );
+                    return;
+                }
+                let Ok(star_id) = id_part.parse::<i64>() else {
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        br#"{"error":"invalid star id"}"#,
+                        "no-store",
+                    );
+                    return;
+                };
+                let raw_body = String::from_utf8_lossy(&body_bytes);
+                let trimmed = raw_body.trim();
+                {
+                    let mut guard = global_engine()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if trimmed == "end" {
+                        guard.end_drag_star(star_id);
+                    } else if let Some((xs, ys)) = trimmed.split_once(',') {
+                        if let (Ok(wx), Ok(wy)) =
+                            (xs.trim().parse::<f32>(), ys.trim().parse::<f32>())
+                        {
+                            let _ = guard.drag_star(star_id, wx, wy);
+                        }
+                    }
+                }
+                write_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    br#"{"status":"ok"}"#,
+                    "no-store",
+                );
+                return;
+            }
+
             if let Some(id_part) = suffix.strip_suffix("/color") {
                 if method != "PUT" {
                     write_response(
@@ -442,15 +542,18 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 };
                 let raw_color = String::from_utf8_lossy(&body_bytes);
                 let trimmed = raw_color.trim();
-                let parsed_color = if trimmed.is_empty() || trimmed == "auto" || trimmed == "null" {
-                    None
-                } else if let Some(hex) =
-                    trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).or_else(|| trimmed.strip_prefix('#'))
-                {
-                    u32::from_str_radix(hex, 16).ok().map(|c| c & 0x00FF_FFFF)
-                } else {
-                    trimmed.parse::<u32>().ok().map(|c| c & 0x00FF_FFFF)
-                };
+                let parsed_color =
+                    if trimmed.is_empty() || trimmed == "auto" || trimmed == "null" {
+                        None
+                    } else if let Some(hex) = trimmed
+                        .strip_prefix("0x")
+                        .or_else(|| trimmed.strip_prefix("0X"))
+                        .or_else(|| trimmed.strip_prefix('#'))
+                    {
+                        u32::from_str_radix(hex, 16).ok().map(|c| c & 0x00FF_FFFF)
+                    } else {
+                        trimmed.parse::<u32>().ok().map(|c| c & 0x00FF_FFFF)
+                    };
 
                 let res = {
                     let mut guard = global_engine()
@@ -543,6 +646,39 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                     match res {
                         Ok(doc) => {
                             let json = serialize_star_doc_json(&doc);
+                            write_response(
+                                &mut stream,
+                                "200 OK",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                                "no-store",
+                            );
+                        }
+                        Err(err) => {
+                            let json = format!(r#"{{"error":"{}"}}"#, json_escape(&err));
+                            write_response(
+                                &mut stream,
+                                "400 Bad Request",
+                                "application/json; charset=utf-8",
+                                json.as_bytes(),
+                                "no-store",
+                            );
+                        }
+                    }
+                }
+                "DELETE" => {
+                    let res = {
+                        let mut guard = global_engine()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.delete_star(star_id)
+                    };
+                    match res {
+                        Ok(t) => {
+                            let json = format!(
+                                r#"{{"status":"deleted","stars":{},"synapses":{}}}"#,
+                                t.star_count, t.synapse_count
+                            );
                             write_response(
                                 &mut stream,
                                 "200 OK",
@@ -662,6 +798,31 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
     }
 }
 
+fn spawn_background_physics_thread() {
+    thread::spawn(move || {
+        let boot = Instant::now();
+        loop {
+            let active = {
+                let mut guard = global_engine()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if guard.is_physics_active() {
+                    let phase = boot.elapsed().as_secs_f32() * 1.8;
+                    let _ = guard.step_snapshot_tick(phase);
+                    true
+                } else {
+                    false
+                }
+            };
+            if active {
+                thread::sleep(Duration::from_millis(33));
+            } else {
+                thread::sleep(Duration::from_millis(120));
+            }
+        }
+    });
+}
+
 fn main() {
     let cfg = match parse_args() {
         Ok(c) => Arc::new(c),
@@ -686,7 +847,7 @@ fn main() {
             Ok(engine) => {
                 let t = engine.telemetry();
                 println!(
-                    "Enuma SQLite WAL+FTS5 initialized ({}): {} stars, {} synapses ({} us)",
+                    "Enuma SQLite WAL+FTS5+BarnesHut initialized ({}): {} stars, {} synapses ({} us)",
                     cfg.db_path.display(),
                     t.star_count,
                     t.synapse_count,
@@ -695,11 +856,16 @@ fn main() {
                 *guard = engine;
             }
             Err(err) => {
-                eprintln!("Failed to open SQLite DB at {}: {err}", cfg.db_path.display());
+                eprintln!(
+                    "Failed to open SQLite DB at {}: {err}",
+                    cfg.db_path.display()
+                );
                 std::process::exit(1);
             }
         }
     }
+
+    spawn_background_physics_thread();
 
     let mut handles = Vec::with_capacity(cfg.addrs.len());
     for addr in &cfg.addrs {
@@ -740,6 +906,9 @@ mod tests {
 
         let parsed = parse_explicit_addrs("127.0.0.1:8797, 100.102.24.81:8797").expect("valid");
         assert_eq!(parsed.len(), 2);
-        assert_eq!(parse_optional_color_param("color=0x38BDF8"), Some(0x38BDF8));
+        assert_eq!(
+            parse_optional_color_param("color=0x38BDF8"),
+            Some(0x38BDF8)
+        );
     }
 }

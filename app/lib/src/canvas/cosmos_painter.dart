@@ -41,10 +41,12 @@ class CosmosRenderScratch {
 
   final Map<String, TextPainter> _constellationLabels = <String, TextPainter>{};
   final Map<String, TextPainter> _starLabels = <String, TextPainter>{};
+  final Map<String, TextPainter> _vimiumLabels = <String, TextPainter>{};
 
   void clearLabelCaches() {
     _constellationLabels.clear();
     _starLabels.clear();
+    _vimiumLabels.clear();
   }
 
   static int _xorshift32(int state) {
@@ -165,17 +167,14 @@ class CosmosRenderScratch {
     double ay;
     double az;
     if (mode <= 1) {
-      // Up / Down vertical pitch rotation around horizontal X-axis
       ax = 1.0;
       ay = jitter;
       az = jitter * 0.4;
     } else if (mode <= 3) {
-      // Left / Right horizontal yaw rotation around vertical Y-axis
       ax = jitter;
       ay = 1.0;
       az = jitter * 0.4;
     } else {
-      // Smooth diagonal 3D gimbal precession
       ax = 0.72;
       ay = jitter >= 0 ? 0.68 : -0.68;
       az = jitter;
@@ -187,13 +186,13 @@ class CosmosRenderScratch {
 
     s = _xorshift32(s);
     final double dir = (s & 1) == 0 ? 1.0 : -1.0;
-    final double mag = 1.25 + ((s >>> 1) & 0xFFFF) / 65535.0 * 1.65; // ~72 deg..166 deg
+    final double mag = 1.25 + ((s >>> 1) & 0xFFFF) / 65535.0 * 1.65;
     _totalAngle[i] = dir * mag;
 
     s = _xorshift32(s);
-    final double moveDur = 1.9 + (s & 0xFFFF) / 65535.0 * 1.9; // 1.9s .. 3.8s smooth rotation
+    final double moveDur = 1.9 + (s & 0xFFFF) / 65535.0 * 1.9;
     s = _xorshift32(s);
-    final double holdDur = 0.45 + (s & 0xFFFF) / 65535.0 * 1.35; // 0.45s .. 1.8s gentle interval pause
+    final double holdDur = 0.45 + (s & 0xFFFF) / 65535.0 * 1.35;
 
     if (staggerInitial) {
       s = _xorshift32(s);
@@ -228,7 +227,6 @@ class CosmosRenderScratch {
 
     final double localT =
         ((elapsedSec - _segStartSec[i]) / _moveDurSec[i]).clamp(0.0, 1.0);
-    // Smooth cubic ease-in-out
     final double eased = localT * localT * (3.0 - 2.0 * localT);
     return _rodriguesRotate(
       _baseNx[i],
@@ -241,14 +239,16 @@ class CosmosRenderScratch {
     );
   }
 
-  TextPainter getConstellationLabel(ConstellationItem item) {
-    final String key = '${item.id}:${item.name}:${item.starCount}';
+  TextPainter getConstellationLabel(ConstellationItem item, {required bool dimmed}) {
+    final String key = '${item.id}:${dimmed ? 1 : 0}:${item.name}:${item.starCount}';
     return _constellationLabels.putIfAbsent(key, () {
-      if (_constellationLabels.length > 64) {
+      if (_constellationLabels.length > 96) {
         _constellationLabels.clear();
       }
-      final Color color =
-          EnumaTokens.constellationColor(item.id, alpha: 0xD8);
+      final Color color = EnumaTokens.constellationColor(
+        item.id,
+        alpha: dimmed ? 0x4A : 0xD8,
+      );
       final TextPainter tp = TextPainter(
         text: TextSpan(
           text: '◈ ${item.name} (${item.starCount})',
@@ -297,10 +297,53 @@ class CosmosRenderScratch {
       return tp;
     });
   }
+
+  TextPainter getVimiumHintLabel(String code, String matchedPrefix) {
+    final String key = '$code:$matchedPrefix';
+    return _vimiumLabels.putIfAbsent(key, () {
+      if (_vimiumLabels.length > 256) {
+        _vimiumLabels.clear();
+      }
+      final int prefixLen = matchedPrefix.length.clamp(0, code.length);
+      final String head = code.substring(0, prefixLen);
+      final String tail = code.substring(prefixLen);
+
+      final TextPainter tp = TextPainter(
+        text: TextSpan(
+          children: <InlineSpan>[
+            if (head.isNotEmpty)
+              TextSpan(
+                text: head,
+                style: const TextStyle(
+                  color: Color(0x88FDE68A),
+                  fontFamily: EnumaTokens.monoFont,
+                  fontSize: 11.0,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                ),
+              ),
+            TextSpan(
+              text: tail,
+              style: const TextStyle(
+                color: EnumaTokens.starGold,
+                fontFamily: EnumaTokens.monoFont,
+                fontSize: 11.0,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+              ),
+            ),
+          ],
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      return tp;
+    });
+  }
 }
 
-/// Guardrail #2: Single-pass GPU renderer (`Canvas.drawRawAtlas` + `Canvas.drawRawPoints` + GLSL Shader).
-/// Zero Flutter Widgets are ever created for individual Sphere+Ring nodes or Synapses.
+/// Guardrail #2: Single-pass GPU renderer (`Canvas.drawRawAtlas` + `Canvas.drawRawPoints` + GLSL Shaders).
+/// Zero Flutter Widgets are ever created for individual Sphere+Ring nodes, Synapses, or Vimium badges.
 class CosmosCustomPainter extends CustomPainter {
   final CosmosFrameView frame;
   final Camera2D camera;
@@ -308,6 +351,8 @@ class CosmosCustomPainter extends CustomPainter {
   final CosmosRenderScratch scratch;
   final double elapsedSeconds;
   final int repaintEpoch;
+  final List<VimiumHintOverlay> vimiumHints;
+  final String vimiumPrefix;
 
   static const double _tile = CosmosShaderAssets.tileSize;
   static const double _halfTile = _tile * 0.5;
@@ -321,6 +366,8 @@ class CosmosCustomPainter extends CustomPainter {
     required this.scratch,
     required this.elapsedSeconds,
     required this.repaintEpoch,
+    this.vimiumHints = const <VimiumHintOverlay>[],
+    this.vimiumPrefix = '',
   });
 
   @override
@@ -347,15 +394,30 @@ class CosmosCustomPainter extends CustomPainter {
     final double cx = size.width * 0.5 + camera.pan.dx;
     final double cy = size.height * 0.5 + camera.pan.dy;
     final double zoom = camera.zoom;
+    final int? focusedId = frame.focusedStarId;
 
-    // Pass 1: Passive Synapses & Active Ignition/Focus Synapses (1 GPU draw call each)
+    // Resolve Action Potential wave origin in world coordinates
+    double pulseOriginWx = -camera.pan.dx / zoom;
+    double pulseOriginWy = -camera.pan.dy / zoom;
+    if (focusedId != null && frame.starLabels.isNotEmpty) {
+      final int fIdx =
+          frame.starLabels.indexWhere((StarLabelItem s) => s.id == focusedId);
+      if (fIdx >= 0 && fIdx < frame.starCount) {
+        pulseOriginWx = frame.starBuffer[fIdx * kStarStride];
+        pulseOriginWy = frame.starBuffer[fIdx * kStarStride + 1];
+      }
+    }
+
+    // Pass 1: Passive Synapses & GLSL Action Potential Pulse Synapses (1 GPU draw call each)
     if (frame.edgeBuffer.isNotEmpty || frame.pulseEdgeBuffer.isNotEmpty) {
       canvas.save();
       canvas.translate(cx, cy);
       canvas.scale(zoom, zoom);
 
       if (frame.edgeBuffer.isNotEmpty) {
-        final int synapseAlpha = (zoom * 95.0).round().clamp(38, 92);
+        final int baseAlpha = (zoom * 95.0).round().clamp(38, 92);
+        final int synapseAlpha =
+            frame.searchActive ? (baseAlpha * 0.42).round().clamp(16, 48) : baseAlpha;
         final Paint synapsePaint = Paint()
           ..color = Color.fromARGB(synapseAlpha, 148, 163, 184)
           ..strokeWidth = 1.15 / zoom
@@ -369,9 +431,21 @@ class CosmosCustomPainter extends CustomPainter {
 
       if (frame.pulseEdgeBuffer.isNotEmpty) {
         final Paint pulsePaint = Paint()
-          ..color = const Color(0xE6F59E0B)
-          ..strokeWidth = 1.9 / zoom
+          ..strokeWidth = 2.15 / zoom
+          ..strokeCap = StrokeCap.round
           ..style = PaintingStyle.stroke;
+
+        final ui.FragmentProgram? pulseProg = shaders?.synapsePulseProgram;
+        if (pulseProg != null) {
+          final ui.FragmentShader pulseShader = pulseProg.fragmentShader()
+            ..setFloat(0, pulseOriginWx)
+            ..setFloat(1, pulseOriginWy)
+            ..setFloat(2, elapsedSeconds);
+          pulsePaint.shader = pulseShader;
+        } else {
+          pulsePaint.color = const Color(0xE6F59E0B);
+        }
+
         canvas.drawRawPoints(
           ui.PointMode.lines,
           frame.pulseEdgeBuffer,
@@ -385,7 +459,6 @@ class CosmosCustomPainter extends CustomPainter {
     // Pass 2: Uniform 3D Spheres + 3D Gyroscopic Rotating Rings (`Canvas.drawRawAtlas`)
     final ui.Image? atlas = shaders?.starAtlas;
     final List<int> labelCandidates = <int>[];
-    final int? focusedId = frame.focusedStarId;
     final double uniformDiameter =
         computeUniformNodeSpriteDiameter(zoom, frame.starCount);
     final double baseScale = uniformDiameter / _tile;
@@ -405,7 +478,8 @@ class CosmosCustomPainter extends CustomPainter {
       final double minY = worldBounds.top;
       final double maxY = worldBounds.bottom;
 
-      final bool drawStarText = zoom >= 0.45 || frame.starCount <= 64;
+      final bool drawStarText =
+          frame.searchActive || zoom >= 0.45 || frame.starCount <= 64;
 
       int visible = 0;
       final int total = frame.starCount;
@@ -429,7 +503,6 @@ class CosmosCustomPainter extends CustomPainter {
         final bool isFocused =
             focusedId != null && i < labels.length && labels[i].id == focusedId;
 
-        // Sample smooth 3D ring orientation `(nx, ny, nz)`
         final (double nx, double ny, double nz) =
             scratch.sampleRingNormal(i, elapsedSeconds);
         final int tileId =
@@ -438,7 +511,6 @@ class CosmosCustomPainter extends CustomPainter {
             ? (math.atan2(ny, nx) - math.pi * 0.5)
             : 0.0;
 
-        // All spheres keep identical uniform scale
         final double scos = baseScale * math.cos(psi);
         final double ssin = baseScale * math.sin(psi);
 
@@ -462,10 +534,12 @@ class CosmosCustomPainter extends CustomPainter {
         );
         visible++;
 
+        final bool eligibleForLabel = frame.searchActive
+            ? (isFocused || energy >= 0.75)
+            : (isFocused || drawStarText);
         if (i < labels.length &&
-            (isFocused ||
-                (drawStarText &&
-                    labelCandidates.length < _maxVisibleStarLabels))) {
+            eligibleForLabel &&
+            labelCandidates.length < _maxVisibleStarLabels) {
           labelCandidates.add(i);
         }
       }
@@ -494,7 +568,7 @@ class CosmosCustomPainter extends CustomPainter {
       }
     }
 
-    // Subtle crisp selection reticle ring around focused node
+    // Subtle crisp selection ring around focused node
     if (focusedId != null && frame.starLabels.isNotEmpty) {
       final int idx =
           frame.starLabels.indexWhere((StarLabelItem s) => s.id == focusedId);
@@ -507,8 +581,8 @@ class CosmosCustomPainter extends CustomPainter {
           uniformDiameter * 0.46,
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.0
-            ..color = const Color(0x88FDE68A),
+            ..strokeWidth = 1.1
+            ..color = const Color(0x99FDE68A),
         );
       }
     }
@@ -527,7 +601,8 @@ class CosmosCustomPainter extends CustomPainter {
             sy > size.height + 60) {
           continue;
         }
-        final TextPainter tp = scratch.getConstellationLabel(c);
+        final TextPainter tp =
+            scratch.getConstellationLabel(c, dimmed: frame.searchActive);
         tp.paint(
           canvas,
           Offset(sx - tp.width * 0.5, sy - uniformDiameter * 0.58 - 18.0),
@@ -545,11 +620,53 @@ class CosmosCustomPainter extends CustomPainter {
         final int base = idx * kStarStride;
         final double sx = cx + stars[base] * zoom;
         final double sy = cy + stars[base + 1] * zoom;
-        final bool isFocused = focusedId == item.id;
+        final double energy = stars[base + 4];
+        final bool isHighlighted =
+            focusedId == item.id || (frame.searchActive && energy > 1.45);
 
         final TextPainter tp =
-            scratch.getStarTitleLabel(item, highlighted: isFocused);
+            scratch.getStarTitleLabel(item, highlighted: isHighlighted);
         tp.paint(canvas, Offset(sx + labelOffsetX, sy - tp.height * 0.5));
+      }
+    }
+
+    // Pass 4: Vimium 2-Char Jump Hint Rounded Pill Badges (rendered directly on Canvas)
+    if (vimiumHints.isNotEmpty) {
+      final Paint pillFill = Paint()..color = const Color(0xF20F1622);
+      final Paint pillBorder = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..color = const Color(0xDCF59E0B);
+
+      for (final VimiumHintOverlay hint in vimiumHints) {
+        if (vimiumPrefix.isNotEmpty && !hint.code.startsWith(vimiumPrefix)) {
+          continue;
+        }
+        final double sx = cx + hint.worldX * zoom;
+        final double sy = cy + hint.worldY * zoom;
+        if (sx < -40 ||
+            sx > size.width + 40 ||
+            sy < -40 ||
+            sy > size.height + 40) {
+          continue;
+        }
+
+        final TextPainter tp =
+            scratch.getVimiumHintLabel(hint.code, vimiumPrefix);
+        final double padX = 7.0;
+        final double padY = 3.5;
+        final double bw = tp.width + padX * 2.0;
+        final double bh = tp.height + padY * 2.0;
+        final double bx = sx - uniformDiameter * 0.30 - bw * 0.5;
+        final double by = sy - uniformDiameter * 0.30 - bh * 0.5;
+
+        final RRect badgeRRect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(bx, by, bw, bh),
+          const Radius.circular(9.0),
+        );
+        canvas.drawRRect(badgeRRect, pillFill);
+        canvas.drawRRect(badgeRRect, pillBorder);
+        tp.paint(canvas, Offset(bx + padX, by + padY));
       }
     }
   }
@@ -557,6 +674,8 @@ class CosmosCustomPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant CosmosCustomPainter oldDelegate) {
     return oldDelegate.repaintEpoch != repaintEpoch ||
-        oldDelegate.shaders != shaders;
+        oldDelegate.shaders != shaders ||
+        oldDelegate.vimiumHints != vimiumHints ||
+        oldDelegate.vimiumPrefix != vimiumPrefix;
   }
 }

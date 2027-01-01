@@ -6,8 +6,8 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `map_connected`, `map_doc`, `map_telemetry`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `map_connected`, `map_doc`, `map_hit`, `map_telemetry`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 TelemetryDto initCosmos({String? dbPath}) =>
     RustLib.instance.api.crateApiCosmosApiInitCosmos(dbPath: dbPath);
@@ -43,11 +43,27 @@ StarDocumentDto updateStar(
     RustLib.instance.api
         .crateApiCosmosApiUpdateStar(starId: starId, newRawBody: newRawBody);
 
+TelemetryDto deleteStar({required PlatformInt64 starId}) =>
+    RustLib.instance.api.crateApiCosmosApiDeleteStar(starId: starId);
+
+bool dragStar(
+        {required PlatformInt64 starId,
+        required double worldX,
+        required double worldY}) =>
+    RustLib.instance.api.crateApiCosmosApiDragStar(
+        starId: starId, worldX: worldX, worldY: worldY);
+
+void endDragStar({required PlatformInt64 starId}) =>
+    RustLib.instance.api.crateApiCosmosApiEndDragStar(starId: starId);
+
 StarDocumentDto? selectStar({PlatformInt64? starId}) =>
     RustLib.instance.api.crateApiCosmosApiSelectStar(starId: starId);
 
 StarDocumentDto? getStarDocument({required PlatformInt64 starId}) =>
     RustLib.instance.api.crateApiCosmosApiGetStarDocument(starId: starId);
+
+List<SearchHitDto> applySearchQuery({required String query}) =>
+    RustLib.instance.api.crateApiCosmosApiApplySearchQuery(query: query);
 
 Int64List searchStars({required String query, required int limit}) =>
     RustLib.instance.api
@@ -149,6 +165,41 @@ class FlatBufferDescriptor {
           ptrAddr == other.ptrAddr &&
           floatLen == other.floatLen &&
           generation == other.generation;
+}
+
+class SearchHitDto {
+  final PlatformInt64 starId;
+  final String title;
+  final String constellationName;
+  final double posX;
+  final double posY;
+
+  const SearchHitDto({
+    required this.starId,
+    required this.title,
+    required this.constellationName,
+    required this.posX,
+    required this.posY,
+  });
+
+  @override
+  int get hashCode =>
+      starId.hashCode ^
+      title.hashCode ^
+      constellationName.hashCode ^
+      posX.hashCode ^
+      posY.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchHitDto &&
+          runtimeType == other.runtimeType &&
+          starId == other.starId &&
+          title == other.title &&
+          constellationName == other.constellationName &&
+          posX == other.posX &&
+          posY == other.posY;
 }
 
 class StarDocumentDto {
@@ -276,6 +327,8 @@ class TelemetryDto {
   final BigInt generation;
   final int lastTickMicros;
   final int lastQueryMicros;
+  final bool physicsActive;
+  final bool searchActive;
 
   const TelemetryDto({
     required this.starCount,
@@ -284,6 +337,8 @@ class TelemetryDto {
     required this.generation,
     required this.lastTickMicros,
     required this.lastQueryMicros,
+    required this.physicsActive,
+    required this.searchActive,
   });
 
   @override
@@ -293,7 +348,9 @@ class TelemetryDto {
       pulseSynapseCount.hashCode ^
       generation.hashCode ^
       lastTickMicros.hashCode ^
-      lastQueryMicros.hashCode;
+      lastQueryMicros.hashCode ^
+      physicsActive.hashCode ^
+      searchActive.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -305,5 +362,7 @@ class TelemetryDto {
           pulseSynapseCount == other.pulseSynapseCount &&
           generation == other.generation &&
           lastTickMicros == other.lastTickMicros &&
-          lastQueryMicros == other.lastQueryMicros;
+          lastQueryMicros == other.lastQueryMicros &&
+          physicsActive == other.physicsActive &&
+          searchActive == other.searchActive;
 }
