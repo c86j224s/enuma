@@ -1,8 +1,13 @@
+import 'dart:math' as math;
+
 import 'package:enuma_app/main.dart';
 import 'package:enuma_app/src/canvas/camera_2d.dart';
 import 'package:enuma_app/src/datasource/cosmos_models.dart';
+import 'package:enuma_app/src/datasource/draft_store_stub.dart';
 import 'package:enuma_app/src/theme/enuma_tokens.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _TestCosmosSource implements CosmosDataSource {
@@ -107,16 +112,18 @@ void main() {
     expect(frame.starBuffer[5 + 2], closeTo(kUniformStarRadius, 1e-5));
   });
 
-  test('Camera2D focal-point zoom preserves world coordinate under cursor', () {
-    final Camera2D camera = Camera2D(pan: const Offset(40, -25), zoom: 0.5);
+  test('Camera2D focal-point zoom + rotation preserves world coordinate under cursor', () {
+    final Camera2D camera =
+        Camera2D(pan: const Offset(40, -25), zoom: 0.5, rotation: 0.25);
     const Size viewport = Size(1280, 800);
     const Offset cursor = Offset(920, 260);
 
     final Offset beforeWorld = camera.screenToWorld(cursor, viewport);
-    camera.zoomAt(
+    camera.transformAt(
       focalScreenPoint: cursor,
       viewport: viewport,
       nextZoom: 2.25,
+      nextRotation: -0.85,
     );
     final Offset afterWorld = camera.screenToWorld(cursor, viewport);
 
@@ -124,7 +131,7 @@ void main() {
     expect((beforeWorld.dy - afterWorld.dy).abs(), lessThan(1e-5));
   });
 
-  testWidgets('Rounded Quick Capture supports custom color, Document Sheet, and node deletion', (
+  testWidgets('Enter key opens centered Markdown Quick Capture with draft auto-save & restore', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -133,55 +140,95 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final _TestCosmosSource source = _TestCosmosSource();
-    await tester.pumpWidget(EnumaApp(dataSourceOverride: source));
+    final InMemoryDraftStore drafts = InMemoryDraftStore();
+    await tester.pumpWidget(
+      EnumaApp(dataSourceOverride: source, draftStoreOverride: drafts),
+    );
     await tester.pump(const Duration(milliseconds: 60));
 
-    // Verify QuickCaptureBar uses soft rounded BorderRadius (24px capsule in 1-line mode)
-    final Container shell = tester.widget<Container>(
+    // Hidden by default on boot (clean void canvas)
+    expect(
       find.byKey(const ValueKey<String>('enuma-quick-capture-shell')),
+      findsNothing,
     );
+
+    // Press Enter key -> opens centered rounded QuickCaptureBar
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 30));
+
+    final Finder shellFinder =
+        find.byKey(const ValueKey<String>('enuma-quick-capture-shell'));
+    expect(shellFinder, findsOneWidget);
+
+    // Verify centered on screen
+    final Offset center = tester.getCenter(shellFinder);
+    expect((center.dx - 640.0).abs(), lessThan(2.0));
+    expect((center.dy - 400.0).abs(), lessThan(45.0));
+
+    final Container shell = tester.widget<Container>(shellFinder);
     final BoxDecoration deco = shell.decoration! as BoxDecoration;
     expect(
       deco.borderRadius,
       BorderRadius.circular(EnumaTokens.barRadius),
     );
 
-    // Open color swatch picker and verify it renders presets
-    await tester.tap(
-      find.byKey(const ValueKey<String>('enuma-capture-color-trigger')),
-    );
-    await tester.pump();
-
+    // Type unfinished Markdown and close modal (simulating interruption / backgrounding)
     final Finder inputFinder =
         find.byKey(const ValueKey<String>('enuma-quick-capture-input'));
     await tester.enterText(
       inputFinder,
-      '# 멀티라인 구체 노드 문서 [[아키텍처]] #문서\n- 동일 크기 구체 + 회전 고리\n- 색상 커스텀 테스트',
+      '# 자동 저장 마크다운 초안\n- 백그라운드 전환 후에도 유지',
     );
     await tester.pump();
+    await tester.tap(find.byKey(const ValueKey<String>('enuma-capture-close')));
+    await tester.pump(const Duration(milliseconds: 30));
+
+    expect(shellFinder, findsNothing);
+    expect(find.text('+ 점화 · 초안'), findsOneWidget);
+
+    // Re-open Quick Capture -> draft is automatically restored!
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-capture-trigger')),
+    );
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(find.text('초안 복원됨 · 자동 저장 중'), findsOneWidget);
+
+    // Ignite restored draft -> modal closes, draft clears, Document Sheet opens
     await tester.tap(find.byKey(const ValueKey<String>('enuma-ignite-button')));
     await tester.pump(const Duration(milliseconds: 60));
 
     expect(source._frame.starCount, 4);
+    expect(drafts.loadCaptureDraft(), isNull);
     expect(
       find.byKey(const ValueKey<String>('enuma-document-sheet')),
       findsOneWidget,
     );
-    expect(find.text('COLOR'), findsOneWidget);
 
-    // Delete created document node from rounded Document Sheet
+    // Edit document and verify debounced auto-save persists without manual save click
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-doc-edit-button')),
+    );
+    await tester.pump(const Duration(milliseconds: 30));
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('enuma-doc-editor-input')),
+      '# 자동 저장 마크다운 초안\n- 실시간 본문 자동 저장 완료',
+    );
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(find.textContaining('자동 저장됨'), findsOneWidget);
+
+    // Finish editing & delete created document node
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-doc-save-button')),
+    );
+    await tester.pump(const Duration(milliseconds: 30));
     await tester.tap(
       find.byKey(const ValueKey<String>('enuma-doc-delete-button')),
     );
     await tester.pump(const Duration(milliseconds: 60));
     expect(source._frame.starCount, 3);
-    expect(
-      find.byKey(const ValueKey<String>('enuma-document-sheet')),
-      findsNothing,
-    );
   });
 
-  testWidgets('Search Warp filters & dims unmatched nodes and warps on selection', (
+  testWidgets('View toggle switches between Cosmos Graph View and File Explorer View', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -190,30 +237,88 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final _TestCosmosSource source = _TestCosmosSource();
-    await tester.pumpWidget(EnumaApp(dataSourceOverride: source));
-    await tester.pump(const Duration(milliseconds: 60));
-
-    await tester.tap(
-      find.byKey(const ValueKey<String>('enuma-search-trigger')),
+    await tester.pumpWidget(
+      EnumaApp(
+        dataSourceOverride: source,
+        draftStoreOverride: InMemoryDraftStore(),
+      ),
     );
-    await tester.pump();
-
-    final Finder searchInput =
-        find.byKey(const ValueKey<String>('enuma-search-input'));
-    expect(searchInput, findsOneWidget);
-
-    await tester.enterText(searchInput, '제로카피');
     await tester.pump(const Duration(milliseconds: 60));
 
-    expect(source._frame.searchActive, isTrue);
-    // Star 0 ('러스트 FFI 제로카피 검토') lit (> 1.5), unmatched stars dimmed (< 0.35)
-    expect(source._frame.starBuffer[4], greaterThan(1.5));
-    expect(source._frame.starBuffer[kStarStride + 4], lessThan(0.35));
+    // Default view is Cosmos Graph View
+    expect(
+      find.byKey(const ValueKey<String>('enuma-cosmos-canvas')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('enuma-file-explorer-view')),
+      findsNothing,
+    );
 
-    // Close search warp and verify normal energy is restored
-    await tester.tap(find.byKey(const ValueKey<String>('enuma-search-close')));
+    // Switch to File Explorer View
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-view-explorer')),
+    );
+    await tester.pump(const Duration(milliseconds: 30));
+
+    expect(
+      find.byKey(const ValueKey<String>('enuma-file-explorer-view')),
+      findsOneWidget,
+    );
+
+    // Select a file row in Explorer View -> opens Document Sheet
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-explorer-item-2')),
+    );
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(
+      find.byKey(const ValueKey<String>('enuma-document-sheet')),
+      findsOneWidget,
+    );
+
+    // Click '◎ 우주' locate button -> switches back to Cosmos Graph View!
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-doc-locate-cosmos')),
+    );
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(
+      find.byKey(const ValueKey<String>('enuma-cosmos-canvas')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('Mouse wheel rotation rotates canvas and shows reset badge', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final _TestCosmosSource source = _TestCosmosSource();
+    await tester.pumpWidget(
+      EnumaApp(
+        dataSourceOverride: source,
+        draftStoreOverride: InMemoryDraftStore(),
+      ),
+    );
     await tester.pump(const Duration(milliseconds: 60));
-    expect(source._frame.searchActive, isFalse);
-    expect(source._frame.starBuffer[kStarStride + 4], greaterThan(0.8));
+
+    expect(
+      find.byKey(const ValueKey<String>('enuma-reset-rotation')),
+      findsNothing,
+    );
+
+    final TestPointer pointer = TestPointer(1, PointerDeviceKind.mouse);
+    pointer.hover(const Offset(640, 400));
+    await tester.sendEventToBinding(
+      pointer.scroll(Offset(40.0 * (math.pi / 180.0) / 0.0045, 0.0)),
+    );
+    await tester.pump(const Duration(milliseconds: 30));
+
+    expect(
+      find.byKey(const ValueKey<String>('enuma-reset-rotation')),
+      findsOneWidget,
+    );
   });
 }

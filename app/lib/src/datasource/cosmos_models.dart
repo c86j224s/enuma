@@ -359,10 +359,19 @@ class InMemoryFallbackStore {
       }
     }
     String first = body.split('\n').first.trim();
-    if (first.startsWith('# ')) {
-      first = first.substring(2).trim();
+    while (first.startsWith('>')) {
+      first = first.substring(1).trimLeft();
     }
-    first = first.replaceAll(linkRe, '').replaceAll(tagRe, '').trim();
+    first = first.replaceFirst(RegExp(r'^#{1,6}\s+'), '');
+    first = first.replaceFirst(RegExp(r'^[-*+]\s+\[[ xX]\]\s+'), '');
+    first = first.replaceFirst(RegExp(r'^([-*+]|\d+\.)\s+'), '');
+    first = first
+        .replaceAll(linkRe, '')
+        .replaceAll(tagRe, '')
+        .replaceAll('**', '')
+        .replaceAll('__', '')
+        .replaceAll('`', '')
+        .trim();
     if (first.isEmpty) {
       first = links.isNotEmpty ? links.first : body.split('\n').first.trim();
     }

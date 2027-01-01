@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../datasource/cosmos_models.dart';
+import '../datasource/draft_store.dart';
 import '../theme/enuma_tokens.dart';
 
 /// Reusable row of crisp node color swatches (`성단 기본` + 8 vivid custom colors).
@@ -100,33 +100,38 @@ class _ColorSwatchDot extends StatelessWidget {
   }
 }
 
-/// Auto-expanding rounded Quick Capture HUD bar with per-node custom color picker.
+/// Centered, on-demand rounded Markdown Quick Capture bar with instant draft auto-save
+/// so mobile backgrounding or closing the modal never loses work in progress.
 class QuickCaptureBar extends StatefulWidget {
   final FocusNode focusNode;
   final bool isMobileLayout;
-  final List<ConstellationItem> constellations;
-  final Future<void> Function(String rawText, int? colorRgb) onIgnite;
-  final VoidCallback onEscapeToNav;
+  final DraftStore draftStore;
+  final VoidCallback onDraftStateChanged;
+  final Future<void> Function(String rawMarkdown, int? colorRgb) onIgnite;
+  final VoidCallback onClose;
 
   const QuickCaptureBar({
     super.key,
     required this.focusNode,
     required this.isMobileLayout,
-    required this.constellations,
+    required this.draftStore,
+    required this.onDraftStateChanged,
     required this.onIgnite,
-    required this.onEscapeToNav,
+    required this.onClose,
   });
 
   @override
   State<QuickCaptureBar> createState() => _QuickCaptureBarState();
 }
 
-class _QuickCaptureBarState extends State<QuickCaptureBar> {
-  final TextEditingController _controller = TextEditingController();
+class _QuickCaptureBarState extends State<QuickCaptureBar>
+    with WidgetsBindingObserver {
+  late final TextEditingController _controller;
   bool _manualExpanded = false;
   bool _submitting = false;
   bool _hasFocus = false;
   bool _showColorPalette = false;
+  bool _restoredFromDraft = false;
   int? _selectedColorRgb;
 
   bool get _isMultiLine =>
@@ -135,16 +140,60 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final CaptureDraft? saved = widget.draftStore.loadCaptureDraft();
+    if (saved != null && !saved.isEmpty) {
+      _controller = TextEditingController(text: saved.body);
+      _controller.selection =
+          TextSelection.collapsed(offset: saved.body.length);
+      _selectedColorRgb = saved.colorRgb;
+      _manualExpanded = saved.multiLine || saved.body.contains('\n');
+      _restoredFromDraft = true;
+    } else {
+      _controller = TextEditingController();
+    }
+
     _controller.addListener(_onTextChanged);
     widget.focusNode.addListener(_onFocusChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !widget.isMobileLayout) {
+      if (mounted) {
         widget.focusNode.requestFocus();
       }
     });
   }
 
+  void _persistDraftNow() {
+    if (_submitting) {
+      return;
+    }
+    final String raw = _controller.text;
+    if (raw.trim().isEmpty) {
+      widget.draftStore.saveCaptureDraft(null);
+    } else {
+      widget.draftStore.saveCaptureDraft(
+        CaptureDraft(
+          body: raw,
+          colorRgb: _selectedColorRgb,
+          multiLine: _manualExpanded,
+          updatedEpochMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    }
+    widget.onDraftStateChanged();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _persistDraftNow();
+    }
+  }
+
   void _onTextChanged() {
+    _persistDraftNow();
     if (mounted) {
       setState(() {});
     }
@@ -158,6 +207,17 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
     }
   }
 
+  void _discardDraft() {
+    _controller.clear();
+    widget.draftStore.saveCaptureDraft(null);
+    widget.onDraftStateChanged();
+    setState(() {
+      _restoredFromDraft = false;
+      _manualExpanded = false;
+    });
+    widget.focusNode.requestFocus();
+  }
+
   Future<void> _submit() async {
     final String text = _controller.text.trim();
     if (text.isEmpty || _submitting) {
@@ -168,6 +228,8 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
     });
     try {
       await widget.onIgnite(text, _selectedColorRgb);
+      widget.draftStore.saveCaptureDraft(null);
+      widget.onDraftStateChanged();
       if (!mounted) {
         return;
       }
@@ -175,10 +237,8 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
       setState(() {
         _manualExpanded = false;
         _showColorPalette = false;
+        _restoredFromDraft = false;
       });
-      if (!widget.isMobileLayout) {
-        widget.focusNode.requestFocus();
-      }
     } finally {
       if (mounted) {
         setState(() {
@@ -188,16 +248,25 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
     }
   }
 
-  void _insertSyntaxToken(String snippet, {int cursorOffsetFromEnd = 0}) {
+  void _insertMarkdownSnippet(
+    String snippet, {
+    int cursorOffsetFromEnd = 0,
+    bool atLineStart = false,
+  }) {
     final TextSelection sel = _controller.selection;
     final String text = _controller.text;
     final int start = sel.isValid ? sel.start : text.length;
     final int end = sel.isValid ? sel.end : text.length;
 
-    final String prefix =
-        (start > 0 && text[start - 1] != ' ' && text[start - 1] != '\n')
-            ? ' '
-            : '';
+    String prefix = '';
+    if (atLineStart) {
+      if (start > 0 && text[start - 1] != '\n') {
+        prefix = '\n';
+      }
+    } else if (start > 0 && text[start - 1] != ' ' && text[start - 1] != '\n') {
+      prefix = ' ';
+    }
+
     final String inserted = '$prefix$snippet';
     final String updated = text.replaceRange(start, end, inserted);
     final int nextCursor = start + inserted.length - cursorOffsetFromEnd;
@@ -220,12 +289,8 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
         });
         return KeyEventResult.handled;
       }
-      if (_manualExpanded && _controller.text.trim().isEmpty) {
-        setState(() {
-          _manualExpanded = false;
-        });
-      }
-      widget.onEscapeToNav();
+      _persistDraftNow();
+      widget.onClose();
       return KeyEventResult.handled;
     }
 
@@ -279,38 +344,64 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
 
   @override
   void dispose() {
+    _persistDraftNow();
+    WidgetsBinding.instance.removeObserver(this);
     _controller.removeListener(_onTextChanged);
     widget.focusNode.removeListener(_onFocusChanged);
     _controller.dispose();
     super.dispose();
   }
 
-  Widget _buildQuickChips() {
-    final List<ConstellationItem> topClusters =
-        widget.constellations.take(3).toList(growable: false);
+  Widget _buildMarkdownChips() {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         children: <Widget>[
-          _SyntaxChip(
-            label: '[[성단]]',
+          _MarkdownChip(
+            label: '# 제목',
             accent: true,
-            onTap: () => _insertSyntaxToken('[[]]', cursorOffsetFromEnd: 2),
+            onTap: () => _insertMarkdownSnippet('# ', atLineStart: true),
           ),
           const SizedBox(width: 6.0),
-          _SyntaxChip(
-            label: '#태그',
+          _MarkdownChip(
+            label: '- 목록',
             accent: false,
-            onTap: () => _insertSyntaxToken('#'),
+            onTap: () => _insertMarkdownSnippet('- ', atLineStart: true),
           ),
-          for (final ConstellationItem c in topClusters) ...<Widget>[
-            const SizedBox(width: 6.0),
-            _SyntaxChip(
-              label: '[[${c.name}]]',
-              accent: false,
-              onTap: () => _insertSyntaxToken('[[${c.name}]]'),
-            ),
-          ],
+          const SizedBox(width: 6.0),
+          _MarkdownChip(
+            label: '- [ ] 할 일',
+            accent: false,
+            onTap: () => _insertMarkdownSnippet('- [ ] ', atLineStart: true),
+          ),
+          const SizedBox(width: 6.0),
+          _MarkdownChip(
+            label: '**강조**',
+            accent: false,
+            onTap: () =>
+                _insertMarkdownSnippet('****', cursorOffsetFromEnd: 2),
+          ),
+          const SizedBox(width: 6.0),
+          _MarkdownChip(
+            label: '`코드`',
+            accent: false,
+            onTap: () => _insertMarkdownSnippet('``', cursorOffsetFromEnd: 1),
+          ),
+          const SizedBox(width: 6.0),
+          _MarkdownChip(
+            label: '```블록```',
+            accent: false,
+            onTap: () {
+              setState(() {
+                _manualExpanded = true;
+              });
+              _insertMarkdownSnippet(
+                '```\n\n```',
+                cursorOffsetFromEnd: 4,
+                atLineStart: true,
+              );
+            },
+          ),
         ],
       ),
     );
@@ -376,6 +467,67 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
+          if (hasText)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 7.0, left: 6.0, right: 6.0),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9.5,
+                      vertical: 3.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xD80A0F18),
+                      borderRadius:
+                          BorderRadius.circular(EnumaTokens.pillRadius),
+                      border: Border.all(
+                        color: EnumaTokens.hairline,
+                        width: 1.0,
+                      ),
+                    ),
+                    child: Text(
+                      _restoredFromDraft ? '초안 복원됨 · 자동 저장 중' : '초안 자동 저장됨 ✓',
+                      style: const TextStyle(
+                        color: EnumaTokens.textSecondary,
+                        fontFamily: EnumaTokens.monoFont,
+                        fontFamilyFallback: EnumaTokens.monoFallback,
+                        fontSize: 10.5,
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
+                    key: const ValueKey<String>('enuma-capture-clear-draft'),
+                    onTap: _discardDraft,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9.5,
+                        vertical: 3.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xD80A0F18),
+                        borderRadius:
+                            BorderRadius.circular(EnumaTokens.pillRadius),
+                        border: Border.all(
+                          color: EnumaTokens.hairline,
+                          width: 1.0,
+                        ),
+                      ),
+                      child: const Text(
+                        '초안 비우기',
+                        style: TextStyle(
+                          color: EnumaTokens.textMuted,
+                          fontFamily: EnumaTokens.monoFont,
+                          fontFamilyFallback: EnumaTokens.monoFallback,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (_showColorPalette)
             Container(
               margin: const EdgeInsets.only(bottom: 8.0),
@@ -392,8 +544,8 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                 ),
                 boxShadow: const <BoxShadow>[
                   BoxShadow(
-                    color: Color(0x66000000),
-                    blurRadius: 16.0,
+                    color: Color(0x78000000),
+                    blurRadius: 18.0,
                     offset: Offset(0, 6),
                   ),
                 ],
@@ -405,41 +557,42 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                     _selectedColorRgb = rgb;
                     _showColorPalette = false;
                   });
+                  _persistDraftNow();
                   widget.focusNode.requestFocus();
                 },
               ),
             ),
-          if (widget.isMobileLayout && (_hasFocus || hasText)) ...<Widget>[
+          if (widget.isMobileLayout) ...<Widget>[
             Padding(
               padding: const EdgeInsets.only(bottom: 8.0),
-              child: _buildQuickChips(),
+              child: _buildMarkdownChips(),
             ),
           ],
           Container(
             key: const ValueKey<String>('enuma-quick-capture-shell'),
             constraints: BoxConstraints(
-              maxHeight: multi ? 300.0 : 58.0,
+              maxHeight: multi ? 320.0 : 60.0,
             ),
             decoration: BoxDecoration(
-              color: EnumaTokens.hudSurface,
+              color: EnumaTokens.hudElevated,
               borderRadius: BorderRadius.circular(barRadius),
               border: Border.all(
                 color: _hasFocus
                     ? EnumaTokens.hairlineActive
                     : EnumaTokens.hairline,
-                width: 1.1,
+                width: 1.15,
               ),
               boxShadow: const <BoxShadow>[
                 BoxShadow(
-                  color: Color(0x70000000),
-                  blurRadius: 22.0,
-                  offset: Offset(0, 8),
+                  color: Color(0x88000000),
+                  blurRadius: 28.0,
+                  offset: Offset(0, 12),
                 ),
               ],
             ),
             padding: EdgeInsets.symmetric(
               horizontal: multi ? 14.0 : 12.0,
-              vertical: multi ? 10.0 : 7.0,
+              vertical: multi ? 11.0 : 8.0,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -451,7 +604,7 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                         : CrossAxisAlignment.center,
                     children: <Widget>[
                       Padding(
-                        padding: EdgeInsets.only(top: multi ? 2.0 : 0.0),
+                        padding: EdgeInsets.only(top: multi ? 3.0 : 0.0),
                         child: _buildColorTriggerButton(),
                       ),
                       const SizedBox(width: 10.0),
@@ -464,9 +617,9 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                             ),
                             controller: _controller,
                             focusNode: widget.focusNode,
-                            autofocus: !widget.isMobileLayout,
-                            minLines: multi ? 3 : 1,
-                            maxLines: multi ? 10 : null,
+                            autofocus: true,
+                            minLines: multi ? 4 : 1,
+                            maxLines: multi ? 11 : null,
                             keyboardType: TextInputType.multiline,
                             textInputAction: multi || widget.isMobileLayout
                                 ? TextInputAction.newline
@@ -480,8 +633,8 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                               color: EnumaTokens.textPrimary,
                               fontFamily: EnumaTokens.monoFont,
                               fontFamilyFallback: EnumaTokens.monoFallback,
-                              fontSize: 13.0,
-                              height: 1.45,
+                              fontSize: 13.5,
+                              height: 1.48,
                             ),
                             cursorColor: EnumaTokens.starGold,
                             decoration: InputDecoration(
@@ -491,8 +644,10 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                                 vertical: 4.0,
                               ),
                               hintText: multi
-                                  ? '마크다운 문서를 작성하세요... (첫 줄 제목 · [[성단]] · #태그)'
-                                  : '생각 점화... [[성단]] #태그 (좌측 원으로 색상 지정)',
+                                  ? '# 제목\n- 마크다운 문서를 작성하세요 (**강조**, `코드`, - [ ] 할 일)'
+                                  : (widget.isMobileLayout
+                                      ? '# 제목 또는 마크다운 메모 입력...'
+                                      : '마크다운 생각 점화... (Enter 점화 · Shift+Enter 여러 줄 · Esc 닫기)'),
                               hintStyle: const TextStyle(
                                 color: EnumaTokens.textMuted,
                                 fontFamily: EnumaTokens.monoFont,
@@ -503,9 +658,9 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6.0),
+                      const SizedBox(width: 4.0),
                       Tooltip(
-                        message: multi ? '한 줄 모드로 축소' : '멀티라인 문서 모드로 확장',
+                        message: multi ? '한 줄 모드로 축소' : '멀티라인 마크다운으로 확장',
                         child: InkWell(
                           borderRadius:
                               BorderRadius.circular(EnumaTokens.pillRadius),
@@ -513,6 +668,7 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                             setState(() {
                               _manualExpanded = !multi;
                             });
+                            _persistDraftNow();
                             widget.focusNode.requestFocus();
                           },
                           child: Padding(
@@ -532,10 +688,28 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                         _IgniteButton(
                           key: const ValueKey<String>('enuma-ignite-button'),
                           enabled: hasText && !_submitting,
-                          label: widget.isMobileLayout ? '↑' : '점화',
+                          label: widget.isMobileLayout ? '점화' : '점화 ↵',
                           onTap: _submit,
                         ),
                       ],
+                      const SizedBox(width: 4.0),
+                      InkWell(
+                        key: const ValueKey<String>('enuma-capture-close'),
+                        borderRadius:
+                            BorderRadius.circular(EnumaTokens.pillRadius),
+                        onTap: () {
+                          _persistDraftNow();
+                          widget.onClose();
+                        },
+                        child: const Padding(
+                          padding: EdgeInsets.all(6.0),
+                          child: Icon(
+                            Icons.close,
+                            size: 15.5,
+                            color: EnumaTokens.textSecondary,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -555,14 +729,15 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: <Widget>[
                         if (!widget.isMobileLayout)
-                          Expanded(child: _buildQuickChips())
+                          Expanded(child: _buildMarkdownChips())
                         else
                           const Text(
-                            'DOCUMENT NODE',
+                            'MARKDOWN · AUTO-SAVE',
                             style: TextStyle(
                               color: EnumaTokens.textMuted,
                               fontFamily: EnumaTokens.monoFont,
-                              fontSize: 11.0,
+                              fontSize: 10.5,
+                              letterSpacing: 0.5,
                             ),
                           ),
                         const SizedBox(width: 8.0),
@@ -587,12 +762,12 @@ class _QuickCaptureBarState extends State<QuickCaptureBar> {
   }
 }
 
-class _SyntaxChip extends StatelessWidget {
+class _MarkdownChip extends StatelessWidget {
   final String label;
   final bool accent;
   final VoidCallback onTap;
 
-  const _SyntaxChip({
+  const _MarkdownChip({
     required this.label,
     required this.accent,
     required this.onTap,

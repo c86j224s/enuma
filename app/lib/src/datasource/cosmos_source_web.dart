@@ -26,6 +26,8 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
   CosmosFrameView? _frame;
   int? _focusedStarId;
   bool _syncInFlight = false;
+  bool _searchInFlight = false;
+  String? _queuedSearchQuery;
   List<ConstellationItem> _cachedConstellations = const <ConstellationItem>[];
   List<StarLabelItem> _cachedLabels = const <StarLabelItem>[];
   InMemoryFallbackStore? _offlineFallback;
@@ -370,24 +372,46 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
       _frame = _offlineFallback!.buildFrame();
       return (_frame!, hits);
     }
-    final _JSResponse resp = await _jsFetch(
-      '/api/v1/search'.toJS,
-      _JSRequestInit(method: 'POST'.toJS, body: query.toJS),
-    ).toDart;
-    List<SearchHitItem> hits = const <SearchHitItem>[];
-    if (resp.ok) {
-      final String jsonText = (await resp.text().toDart).toDart;
-      final List<dynamic> decoded = jsonDecode(jsonText) as List<dynamic>;
-      hits = decoded
-          .map(
-            (dynamic e) =>
-                SearchHitItem.fromJson(e as Map<String, dynamic>),
-          )
-          .toList(growable: false);
+    if (_searchInFlight) {
+      _queuedSearchQuery = query;
+      return (_frame ?? InMemoryFallbackStore().buildFrame(), const <SearchHitItem>[]);
     }
-    final CosmosFrameView refreshed =
-        await _fetchBinaryTopology(fetchMetadata: false);
-    return (refreshed, hits);
+    _searchInFlight = true;
+    try {
+      String activeQuery = query;
+      List<SearchHitItem> hits = const <SearchHitItem>[];
+      CosmosFrameView? refreshed;
+      while (true) {
+        _queuedSearchQuery = null;
+        final _JSResponse resp = await _jsFetch(
+          '/api/v1/search'.toJS,
+          _JSRequestInit(method: 'POST'.toJS, body: activeQuery.toJS),
+        ).toDart;
+        if (resp.ok) {
+          final String jsonText = (await resp.text().toDart).toDart;
+          final List<dynamic> decoded = jsonDecode(jsonText) as List<dynamic>;
+          hits = decoded
+              .map(
+                (dynamic e) =>
+                    SearchHitItem.fromJson(e as Map<String, dynamic>),
+              )
+              .toList(growable: false);
+        }
+        if (_queuedSearchQuery != null && _queuedSearchQuery != activeQuery) {
+          activeQuery = _queuedSearchQuery!;
+          continue;
+        }
+        refreshed = await _fetchBinaryTopology(fetchMetadata: false);
+        if (_queuedSearchQuery != null && _queuedSearchQuery != activeQuery) {
+          activeQuery = _queuedSearchQuery!;
+          continue;
+        }
+        break;
+      }
+      return (refreshed, hits);
+    } finally {
+      _searchInFlight = false;
+    }
   }
 
   @override
@@ -409,8 +433,12 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
       return (refreshed, null);
     }
 
+    // Fetch selected document JSON first (which also updates focused_star_id on server),
+    // then immediately pull updated pulse frame buffer
     final _JSResponse resp =
         await _jsFetch('/api/v1/stars/$starId'.toJS).toDart;
+    final Future<CosmosFrameView> frameFuture =
+        _fetchBinaryTopology(fetchMetadata: false);
     StarDocumentModel? doc;
     if (resp.ok) {
       final String bodyText = (await resp.text().toDart).toDart;
@@ -418,8 +446,7 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
         jsonDecode(bodyText) as Map<String, dynamic>,
       );
     }
-    final CosmosFrameView refreshed =
-        await _fetchBinaryTopology(fetchMetadata: false);
+    final CosmosFrameView refreshed = await frameFuture;
     return (refreshed, doc);
   }
 

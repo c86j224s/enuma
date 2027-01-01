@@ -216,7 +216,7 @@ class SearchWarpBar extends StatelessWidget {
                       ),
                     ),
                     child: Text(
-                      '◈ ${item.constellationName} · ${item.title}',
+                      item.title,
                       style: TextStyle(
                         color: active
                             ? EnumaTokens.starGold

@@ -5,11 +5,15 @@ class CosmosShaderAssets {
   final ui.Image starAtlas;
   final ui.FragmentProgram? deepSpaceProgram;
   final ui.FragmentProgram? synapsePulseProgram;
+  final ui.FragmentShader? deepSpaceShader;
+  final ui.FragmentShader? synapsePulseShader;
 
   const CosmosShaderAssets({
     required this.starAtlas,
     required this.deepSpaceProgram,
     required this.synapsePulseProgram,
+    required this.deepSpaceShader,
+    required this.synapsePulseShader,
   });
 
   /// 8x8 = 64 3D inclination tiles (`128x128` each -> `1024x1024` atlas).
@@ -18,20 +22,38 @@ class CosmosShaderAssets {
   static const int atlasSize = 1024;
   static const double tileSize = 128.0;
 
+  static CosmosShaderAssets? _cachedAssets;
+
   static Future<CosmosShaderAssets> load() async {
+    final CosmosShaderAssets? existing = _cachedAssets;
+    if (existing != null) {
+      return existing;
+    }
+    final CosmosShaderAssets loaded = await _loadInternal();
+    _cachedAssets = loaded;
+    return loaded;
+  }
+
+  static Future<CosmosShaderAssets> _loadInternal() async {
     ui.FragmentProgram? bgProgram;
+    ui.FragmentShader? bgShader;
     try {
       bgProgram = await ui.FragmentProgram.fromAsset('shaders/deep_space.frag');
+      bgShader = bgProgram.fragmentShader();
     } catch (_) {
       bgProgram = null;
+      bgShader = null;
     }
 
     ui.FragmentProgram? pulseProgram;
+    ui.FragmentShader? pulseShader;
     try {
       pulseProgram =
           await ui.FragmentProgram.fromAsset('shaders/synapse_pulse.frag');
+      pulseShader = pulseProgram.fragmentShader();
     } catch (_) {
       pulseProgram = null;
+      pulseShader = null;
     }
 
     ui.Image atlas;
@@ -59,6 +81,8 @@ class CosmosShaderAssets {
       starAtlas: atlas,
       deepSpaceProgram: bgProgram,
       synapsePulseProgram: pulseProgram,
+      deepSpaceShader: bgShader,
+      synapsePulseShader: pulseShader,
     );
   }
 

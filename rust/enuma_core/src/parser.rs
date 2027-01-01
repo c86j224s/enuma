@@ -92,14 +92,34 @@ fn extract_links_and_tags_from_line(
 fn clean_display_title(first_line: &str, fallback_link: Option<&str>) -> String {
     let mut s = first_line.trim();
 
-    // Strip leading Markdown heading `# `, `## `, list markers `- `, `* `
+    // Strip leading Markdown blockquote `> `, ATX headings `#`..`######`, task & bullet/ordered list markers
+    while let Some(quoted) = s.strip_prefix('>') {
+        s = quoted.trim_start();
+    }
     if s.starts_with('#') {
         let hashes_trimmed = s.trim_start_matches('#');
         if hashes_trimmed.starts_with(char::is_whitespace) {
             s = hashes_trimmed.trim_start();
         }
-    } else if let Some(stripped) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+    }
+    if let Some(task) = s
+        .strip_prefix("- [ ] ")
+        .or_else(|| s.strip_prefix("- [x] "))
+        .or_else(|| s.strip_prefix("- [X] "))
+        .or_else(|| s.strip_prefix("* [ ] "))
+        .or_else(|| s.strip_prefix("* [x] "))
+    {
+        s = task.trim_start();
+    } else if let Some(stripped) = s
+        .strip_prefix("- ")
+        .or_else(|| s.strip_prefix("* "))
+        .or_else(|| s.strip_prefix("+ "))
+    {
         s = stripped.trim_start();
+    } else if let Some(dot_idx) = s.find(". ") {
+        if dot_idx > 0 && dot_idx <= 4 && s[..dot_idx].chars().all(|c| c.is_ascii_digit()) {
+            s = s[(dot_idx + 2)..].trim_start();
+        }
     }
 
     // Replace inline `[[Target]]` with clean text or strip trailing metadata tags
@@ -118,8 +138,11 @@ fn clean_display_title(first_line: &str, fallback_link: Option<&str>) -> String 
     }
     out.push_str(cursor);
 
+    // Strip lightweight inline Markdown emphasis/code markers (`**`, `__`, `` ` ``) for clean node label
+    let unformatted = out.replace("**", "").replace("__", "").replace('`', "");
+
     // Remove standalone `#tag` tokens from display title while keeping normal prose
-    let words: Vec<&str> = out
+    let words: Vec<&str> = unformatted
         .split_whitespace()
         .filter(|w| {
             if let Some(rest) = w.strip_prefix('#') {

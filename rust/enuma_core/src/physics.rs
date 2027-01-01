@@ -366,6 +366,7 @@ impl BarnesHutSimulator {
 
         // 5. Semi-implicit Euler integration with damping & adaptive cooling
         let dt_alpha = self.alpha;
+        let mut max_speed_sq = 0.0_f32;
         for i in 0..n {
             if self.pinned_index == Some(i) {
                 continue;
@@ -378,6 +379,9 @@ impl BarnesHutSimulator {
                 let scale = MAX_STEP_DISPLACEMENT / speed_sq.sqrt();
                 vx *= scale;
                 vy *= scale;
+                max_speed_sq = MAX_STEP_DISPLACEMENT * MAX_STEP_DISPLACEMENT;
+            } else if speed_sq > max_speed_sq {
+                max_speed_sq = speed_sq;
             }
 
             self.vel_x[i] = vx;
@@ -390,7 +394,7 @@ impl BarnesHutSimulator {
 
         if self.pinned_index.is_none() {
             self.alpha *= 0.985;
-            if self.alpha < 0.003 {
+            if self.alpha < 0.003 || max_speed_sq < 0.0025 {
                 self.alpha = 0.0;
             }
         }
