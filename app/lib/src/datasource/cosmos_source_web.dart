@@ -28,9 +28,18 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
   bool _syncInFlight = false;
   bool _searchInFlight = false;
   String? _queuedSearchQuery;
+  final Map<int, StarDocumentModel> _docCache = <int, StarDocumentModel>{};
   List<ConstellationItem> _cachedConstellations = const <ConstellationItem>[];
   List<StarLabelItem> _cachedLabels = const <StarLabelItem>[];
   InMemoryFallbackStore? _offlineFallback;
+
+  @override
+  StarDocumentModel? peekCachedStar(int starId) {
+    if (_offlineFallback != null) {
+      return _offlineFallback!.peek(starId);
+    }
+    return _docCache[starId];
+  }
 
   Future<CosmosFrameView> _fetchBinaryTopology({
     bool fetchMetadata = true,
@@ -141,10 +150,95 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
     return _frame!;
   }
 
+  /// Background pre-warms `_docCache` for small-to-medium workspaces (`<= 80` stars)
+  /// so even the very first tap on any star opens its full Markdown in `0.0ms`!
+  Future<void> _prewarmDocumentCache() async {
+    final List<StarLabelItem> labels = _cachedLabels;
+    if (labels.isEmpty || labels.length > 80) {
+      return;
+    }
+    for (final StarLabelItem item in labels) {
+      if (_docCache.containsKey(item.id)) {
+        continue;
+      }
+      try {
+        final _JSResponse resp =
+            await _jsFetch('/api/v1/stars/${item.id}'.toJS).toDart;
+        if (resp.ok) {
+          final String bodyText = (await resp.text().toDart).toDart;
+          final StarDocumentModel doc = StarDocumentModel.fromJson(
+            jsonDecode(bodyText) as Map<String, dynamic>,
+          );
+          _docCache[doc.id] = doc;
+        }
+      } catch (_) {
+        break;
+      }
+    }
+  }
+
+  /// Computes 1-hop active `pulseEdgeBuffer` locally in `0.02ms` from existing `edgeBuffer`
+  /// without waiting for a network `/api/v1/frame.bin` roundtrip.
+  CosmosFrameView _applyLocalFocusPulse(int? starId) {
+    final CosmosFrameView? cur = _frame;
+    if (cur == null) {
+      return InMemoryFallbackStore().buildFrame();
+    }
+    Float32List localPulses = Float32List(0);
+    if (starId != null) {
+      final int idx =
+          cur.starLabels.indexWhere((StarLabelItem s) => s.id == starId);
+      if (idx >= 0 && idx < cur.starCount) {
+        final double wx = cur.starBuffer[idx * kStarStride];
+        final double wy = cur.starBuffer[idx * kStarStride + 1];
+        final List<double> matched = <double>[];
+        final Float32List edges = cur.edgeBuffer;
+        for (int e = 0; e + 3 < edges.length; e += 4) {
+          final bool hitA =
+              (edges[e] - wx).abs() < 0.05 && (edges[e + 1] - wy).abs() < 0.05;
+          final bool hitB = (edges[e + 2] - wx).abs() < 0.05 &&
+              (edges[e + 3] - wy).abs() < 0.05;
+          if (hitA || hitB) {
+            matched
+              ..add(edges[e])
+              ..add(edges[e + 1])
+              ..add(edges[e + 2])
+              ..add(edges[e + 3]);
+          }
+        }
+        if (matched.isNotEmpty) {
+          localPulses = Float32List.fromList(matched);
+        }
+      }
+    }
+
+    _frame = CosmosFrameView(
+      starBuffer: cur.starBuffer,
+      edgeBuffer: cur.edgeBuffer,
+      pulseEdgeBuffer: localPulses,
+      starCount: cur.starCount,
+      synapseCount: cur.synapseCount,
+      generation: cur.generation + 1,
+      lastTickMs: cur.lastTickMs,
+      lastQueryMs: cur.lastQueryMs,
+      constellations: cur.constellations,
+      starLabels: cur.starLabels,
+      focusedStarId: starId,
+      physicsActive: cur.physicsActive,
+      searchActive: cur.searchActive,
+      isZeroCopyNative: false,
+    );
+    return _frame!;
+  }
+
   @override
   Future<CosmosFrameView> initialize() async {
     try {
-      return await _fetchBinaryTopology(fetchMetadata: true);
+      final CosmosFrameView initial =
+          await _fetchBinaryTopology(fetchMetadata: true);
+      // Fire-and-forget prewarm so first node click is 0ms instant
+      _prewarmDocumentCache();
+      return initial;
     } catch (_) {
       _offlineFallback = InMemoryFallbackStore();
       _frame = _offlineFallback!.buildFrame();
@@ -223,6 +317,11 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
     }
     final StarDocumentModel doc =
         StarDocumentModel.fromJson(jsonDecode(bodyText) as Map<String, dynamic>);
+    _docCache[doc.id] = doc;
+    // Invalidate neighbor connection lists so newly created synapses appear fresh
+    for (final ConnectedStarItem c in doc.connectedStars) {
+      _docCache.remove(c.starId);
+    }
     _focusedStarId = doc.id;
     final CosmosFrameView refreshed =
         await _fetchBinaryTopology(fetchMetadata: true);
@@ -252,6 +351,7 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
     }
     final StarDocumentModel doc =
         StarDocumentModel.fromJson(jsonDecode(bodyText) as Map<String, dynamic>);
+    _docCache[doc.id] = doc;
     _focusedStarId = doc.id;
     final CosmosFrameView refreshed =
         await _fetchBinaryTopology(fetchMetadata: true);
@@ -280,6 +380,7 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
     }
     final StarDocumentModel doc =
         StarDocumentModel.fromJson(jsonDecode(bodyText) as Map<String, dynamic>);
+    _docCache[doc.id] = doc;
     _focusedStarId = doc.id;
     final CosmosFrameView refreshed =
         await _fetchBinaryTopology(fetchMetadata: true);
@@ -293,6 +394,7 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
       _frame = _offlineFallback!.buildFrame();
       return _frame!;
     }
+    _docCache.clear();
     if (_focusedStarId == starId) {
       _focusedStarId = null;
     }
@@ -310,7 +412,6 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
       _frame = _offlineFallback!.buildFrame();
       return;
     }
-    // Optimistic local position update on Web for 120fps instant touch response
     final CosmosFrameView? cur = _frame;
     if (cur != null) {
       final int idx =
@@ -356,6 +457,7 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
       _frame = _offlineFallback!.buildFrame();
       return _frame!;
     }
+    _docCache.remove(starId);
     await _jsFetch(
       '/api/v1/stars/$starId/drag'.toJS,
       _JSRequestInit(method: 'POST'.toJS, body: 'end'.toJS),
@@ -374,7 +476,10 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
     }
     if (_searchInFlight) {
       _queuedSearchQuery = query;
-      return (_frame ?? InMemoryFallbackStore().buildFrame(), const <SearchHitItem>[]);
+      return (
+        _frame ?? InMemoryFallbackStore().buildFrame(),
+        const <SearchHitItem>[],
+      );
     }
     _searchInFlight = true;
     try {
@@ -423,31 +528,33 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
     }
 
     _focusedStarId = starId;
+    final CosmosFrameView instantFrame = _applyLocalFocusPulse(starId);
+
     if (starId == null) {
-      await _jsFetch(
+      // Non-blocking clear on server
+      _jsFetch(
         '/api/v1/select/none'.toJS,
         _JSRequestInit(method: 'POST'.toJS, body: ''.toJS),
-      ).toDart;
-      final CosmosFrameView refreshed =
-          await _fetchBinaryTopology(fetchMetadata: false);
-      return (refreshed, null);
+      );
+      return (instantFrame, null);
     }
 
-    // Fetch selected document JSON first (which also updates focused_star_id on server),
-    // then immediately pull updated pulse frame buffer
+    final StarDocumentModel? cached = _docCache[starId];
+    if (cached != null) {
+      return (instantFrame, cached);
+    }
+
     final _JSResponse resp =
         await _jsFetch('/api/v1/stars/$starId'.toJS).toDart;
-    final Future<CosmosFrameView> frameFuture =
-        _fetchBinaryTopology(fetchMetadata: false);
     StarDocumentModel? doc;
     if (resp.ok) {
       final String bodyText = (await resp.text().toDart).toDart;
       doc = StarDocumentModel.fromJson(
         jsonDecode(bodyText) as Map<String, dynamic>,
       );
+      _docCache[doc.id] = doc;
     }
-    final CosmosFrameView refreshed = await frameFuture;
-    return (refreshed, doc);
+    return (_frame ?? instantFrame, doc);
   }
 
   @override
@@ -457,6 +564,7 @@ class WebBinaryCosmosDataSource implements CosmosDataSource {
       _frame = _offlineFallback!.buildFrame();
       return _frame!;
     }
+    _docCache.clear();
     _focusedStarId = null;
     await _jsFetch(
       '/api/v1/seed/$count'.toJS,

@@ -243,6 +243,7 @@ abstract interface class CosmosDataSource {
   Future<CosmosFrameView> initialize();
   CosmosFrameView stepTick(double phase);
   Future<CosmosFrameView> syncRemoteIfActive();
+  StarDocumentModel? peekCachedStar(int starId);
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
     String rawInput, {
     int? colorRgb,
@@ -582,6 +583,15 @@ class InMemoryFallbackStore {
     _searchMatches = matchIds;
     _generation++;
     return hits;
+  }
+
+  StarDocumentModel? peek(int starId) {
+    for (final StarDocumentModel d in _docs) {
+      if (d.id == starId) {
+        return d;
+      }
+    }
+    return null;
   }
 
   StarDocumentModel? select(int? starId) {

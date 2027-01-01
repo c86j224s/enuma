@@ -26,6 +26,7 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
 
   List<ConstellationItem> _constellations = const <ConstellationItem>[];
   List<StarLabelItem> _starLabels = const <StarLabelItem>[];
+  final Map<int, StarDocumentModel> _docCache = <int, StarDocumentModel>{};
 
   InMemoryFallbackStore? _fallbackStore;
 
@@ -207,6 +208,14 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
       _cachedFrame ?? await initialize();
 
   @override
+  StarDocumentModel? peekCachedStar(int starId) {
+    if (_fallbackStore != null) {
+      return _fallbackStore!.peek(starId);
+    }
+    return _docCache[starId];
+  }
+
+  @override
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
     String rawInput, {
     int? colorRgb,
@@ -222,6 +231,7 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
       colorRgb: colorRgb,
     );
     final StarDocumentModel doc = _mapRustDoc(dto);
+    _docCache[doc.id] = doc;
     _focusedStarId = doc.id;
     final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
     _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
@@ -243,6 +253,7 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
       colorRgb: colorRgb,
     );
     final StarDocumentModel doc = _mapRustDoc(dto);
+    _docCache[doc.id] = doc;
     _focusedStarId = doc.id;
     final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
     _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
@@ -262,6 +273,7 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
     final rust_api.StarDocumentDto dto =
         rust_api.updateStar(starId: starId, newRawBody: newRawBody);
     final StarDocumentModel doc = _mapRustDoc(dto);
+    _docCache[doc.id] = doc;
     _focusedStarId = doc.id;
     final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
     _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
@@ -275,6 +287,7 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
       _cachedFrame = _fallbackStore!.buildFrame();
       return _cachedFrame!;
     }
+    _docCache.remove(starId);
     if (_focusedStarId == starId) {
       _focusedStarId = null;
     }
@@ -342,9 +355,13 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
     }
     _focusedStarId = starId;
     final rust_api.StarDocumentDto? dto = rust_api.selectStar(starId: starId);
+    final StarDocumentModel? doc = dto == null ? null : _mapRustDoc(dto);
+    if (doc != null) {
+      _docCache[doc.id] = doc;
+    }
     final rust_api.TelemetryDto telemetry = rust_api.stepCosmosTick(phase: 0.0);
-    _cachedFrame = _syncNativeViews(telemetry, forceMetadata: true);
-    return (_cachedFrame!, dto == null ? null : _mapRustDoc(dto));
+    _cachedFrame = _syncNativeViews(telemetry, forceMetadata: false);
+    return (_cachedFrame!, doc);
   }
 
   @override
@@ -354,6 +371,7 @@ class NativeFfiCosmosDataSource implements CosmosDataSource {
       _cachedFrame = _fallbackStore!.buildFrame();
       return _cachedFrame!;
     }
+    _docCache.clear();
     _focusedStarId = null;
     final rust_api.TelemetryDto telemetry =
         rust_api.seedBenchmarkStars(count: count);

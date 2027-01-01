@@ -21,7 +21,7 @@ class FileExplorerView extends StatefulWidget {
   final List<StarLabelItem> items;
   final int? selectedStarId;
   final bool isMobileLayout;
-  final bool hasOpenDocumentPane;
+  final double desktopRightReserve;
   final ValueChanged<int> onSelectStar;
   final ValueChanged<int> onLocateInCosmos;
   final VoidCallback onCreateNew;
@@ -31,7 +31,7 @@ class FileExplorerView extends StatefulWidget {
     required this.items,
     required this.selectedStarId,
     required this.isMobileLayout,
-    required this.hasOpenDocumentPane,
+    this.desktopRightReserve = 14.0,
     required this.onSelectStar,
     required this.onLocateInCosmos,
     required this.onCreateNew,
@@ -225,7 +225,7 @@ class _FileExplorerViewState extends State<FileExplorerView> {
     final List<StarLabelItem> visibleItems = _computeFilteredItems();
 
     final double rightReserve =
-        (!widget.isMobileLayout && widget.hasOpenDocumentPane) ? 464.0 : 14.0;
+        widget.isMobileLayout ? 14.0 : widget.desktopRightReserve;
 
     return ColoredBox(
       key: const ValueKey<String>('enuma-file-explorer-view'),

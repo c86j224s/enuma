@@ -114,6 +114,9 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
   Offset? _scaleStartFocal;
   int? _draggingStarId;
   bool _dragMoved = false;
+  DateTime? _lastEmptyTapAt;
+  Offset? _lastEmptyTapPos;
+  int _selectRequestSeq = 0;
 
   bool _animatingCamera = false;
   Offset _targetPan = Offset.zero;
@@ -528,14 +531,78 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
     });
   }
 
+  StarDocumentModel? _buildOptimisticDoc(int starId) {
+    final StarDocumentModel? cached = _dataSource.peekCachedStar(starId);
+    if (cached != null) {
+      return cached;
+    }
+    final CosmosFrameView? frame = _canvasState.frame;
+    if (frame == null) {
+      return null;
+    }
+    final int idx =
+        frame.starLabels.indexWhere((StarLabelItem s) => s.id == starId);
+    if (idx < 0 || idx >= frame.starCount) {
+      return null;
+    }
+    final StarLabelItem label = frame.starLabels[idx];
+    final int base = idx * kStarStride;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    return StarDocumentModel(
+      id: label.id,
+      title: label.title,
+      body: label.isDocument ? '# ${label.title}\n' : label.title,
+      charCount: label.title.length,
+      isDocument: label.isDocument,
+      clusterId: label.clusterId,
+      constellationName: '',
+      posX: frame.starBuffer[base],
+      posY: frame.starBuffer[base + 1],
+      radius: frame.starBuffer[base + 2],
+      energy: frame.starBuffer[base + 4],
+      colorRgb: label.colorRgb,
+      tags: const <String>[],
+      links: const <String>[],
+      connectedStars: const <ConnectedStarItem>[],
+      createdEpochMs: now,
+      updatedEpochMs: now,
+    );
+  }
+
   Future<void> _handleSelectStar(
     int? starId, {
     bool fly = false,
     bool startEditing = false,
   }) async {
+    final int reqSeq = ++_selectRequestSeq;
+
+    // 0ms synchronous UI response — open or close StarDocumentSheet on the exact pointer-up frame!
+    if (starId == null) {
+      if (_selectedDoc != null || _openDocInEditMode) {
+        setState(() {
+          _selectedDoc = null;
+          _openDocInEditMode = false;
+        });
+      }
+    } else {
+      final StarDocumentModel? optimistic = _buildOptimisticDoc(starId);
+      if (optimistic != null) {
+        setState(() {
+          _selectedDoc = optimistic;
+          _openDocInEditMode = startEditing;
+          if (_resumableEditingStarId == starId) {
+            _resumableEditingStarId = null;
+          }
+        });
+        if (fly && _viewMode == AppViewMode.cosmos) {
+          _flyToWorld(optimistic.posX, optimistic.posY, minZoom: 0.82);
+        }
+      }
+    }
+
     final (CosmosFrameView nextFrame, StarDocumentModel? doc) =
         await _dataSource.selectStar(starId);
-    if (!mounted) {
+    if (!mounted || reqSeq != _selectRequestSeq) {
       return;
     }
     _lastQueryMs = nextFrame.lastQueryMs;
@@ -543,15 +610,22 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
       ..frame = nextFrame
       ..notifyFrame();
     _publishTelemetry();
-    setState(() {
-      _selectedDoc = doc;
-      _openDocInEditMode = startEditing;
-      if (starId != null && _resumableEditingStarId == starId) {
-        _resumableEditingStarId = null;
+
+    final bool wasOptimisticMiss =
+        starId != null && _selectedDoc?.body != doc?.body;
+    if (_selectedDoc?.id != doc?.id ||
+        (_selectedDoc != null) != (doc != null) ||
+        wasOptimisticMiss) {
+      setState(() {
+        _selectedDoc = doc;
+        _openDocInEditMode = startEditing;
+        if (starId != null && _resumableEditingStarId == starId) {
+          _resumableEditingStarId = null;
+        }
+      });
+      if (fly && doc != null && _viewMode == AppViewMode.cosmos) {
+        _flyToWorld(doc.posX, doc.posY, minZoom: 0.82);
       }
-    });
-    if (fly && doc != null && _viewMode == AppViewMode.cosmos) {
-      _flyToWorld(doc.posX, doc.posY, minZoom: 0.82);
     }
   }
 
@@ -1039,6 +1113,8 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
             _lastViewportSize = viewport;
             final bool isMobile = viewport.width < 760.0;
             final bool isCompactMobile = viewport.width < 460.0;
+            final double explorerDesktopDocWidth =
+                (viewport.width * 0.56).clamp(500.0, 880.0);
 
             return Stack(
               fit: StackFit.expand,
@@ -1131,27 +1207,40 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                           final int? hitId =
                               _hitTestStar(details.localPosition, viewport);
                           if (hitId != null) {
+                            _lastEmptyTapAt = null;
                             FocusScope.of(context).unfocus();
                             _navFocus.requestFocus();
                             if (_searchMode) {
                               _searchController.clear();
-                              _dataSource.applySearchQuery('').then((_) {
-                                if (mounted) {
-                                  setState(() {
-                                    _searchMode = false;
-                                    _searchHits = const <SearchHitItem>[];
-                                  });
-                                }
-                                _handleSelectStar(hitId, fly: true);
+                              setState(() {
+                                _searchMode = false;
+                                _searchHits = const <SearchHitItem>[];
                               });
-                            } else {
-                              _handleSelectStar(hitId, fly: true);
+                              _dataSource.applySearchQuery('');
                             }
-                          } else if (_selectedDoc != null) {
-                            _handleSelectStar(null);
+                            // 0ms immediate open (no 300ms onDoubleTap gesture arena delay!)
+                            _handleSelectStar(hitId, fly: true);
+                          } else {
+                            final DateTime now = DateTime.now();
+                            final DateTime? prevTap = _lastEmptyTapAt;
+                            final Offset? prevPos = _lastEmptyTapPos;
+                            if (prevTap != null &&
+                                prevPos != null &&
+                                now.difference(prevTap).inMilliseconds < 300 &&
+                                (details.localPosition - prevPos).distance <
+                                    38.0) {
+                              _lastEmptyTapAt = null;
+                              _lastEmptyTapPos = null;
+                              _triggerZoomReset();
+                            } else {
+                              _lastEmptyTapAt = now;
+                              _lastEmptyTapPos = details.localPosition;
+                              if (_selectedDoc != null) {
+                                _handleSelectStar(null);
+                              }
+                            }
                           }
                         },
-                        onDoubleTap: _triggerZoomReset,
                         onScaleStart: (ScaleStartDetails details) {
                           _animatingCamera = false;
                           _gestureStartZoom = _camera.zoom;
@@ -1258,7 +1347,9 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                         const <StarLabelItem>[],
                     selectedStarId: _selectedDoc?.id,
                     isMobileLayout: isMobile,
-                    hasOpenDocumentPane: _selectedDoc != null,
+                    desktopRightReserve: _selectedDoc != null
+                        ? explorerDesktopDocWidth + 26.0
+                        : 14.0,
                     onSelectStar: (int id) => _handleSelectStar(id),
                     onLocateInCosmos: _locateStarInCosmos,
                     onCreateNew: _openCaptureMode,
@@ -1449,40 +1540,12 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                     ),
                   ),
 
-                // 4. Rounded Auto-Saving Markdown Star Document Reader / Editor Sheet
+                // 4. Rounded Auto-Saving Markdown Star Document Sheet
+                //    - Cosmos View (Desktop & Mobile): Centered spacious modal (`maxWidth: 760px` on desktop)
+                //    - File Explorer View (Desktop): Wide split pane spanning across the center (`56%` width)
                 if (_selectedDoc != null)
-                  isMobile
-                      ? Positioned(
-                          left: 10.0,
-                          right: 10.0,
-                          bottom: math.max(12.0, keyboardInset + 8.0),
-                          height: viewport.height * 0.64,
-                          child: SafeArea(
-                            top: false,
-                            child: StarDocumentSheet(
-                              key: const ValueKey<String>(
-                                'enuma-document-sheet',
-                              ),
-                              document: _selectedDoc!,
-                              draftStore: _draftStore,
-                              isMobileLayout: true,
-                              initialEditing: _openDocInEditMode,
-                              onClose: () => _handleSelectStar(null),
-                              onLocateInCosmos:
-                                  _viewMode == AppViewMode.explorer
-                                      ? () => _locateStarInCosmos(
-                                            _selectedDoc!.id,
-                                          )
-                                      : null,
-                              onSave: _handleUpdateDocument,
-                              onColorChange: _handleChangeNodeColor,
-                              onDelete: _handleDeleteStar,
-                              onJumpToStar: (int id) =>
-                                  _handleSelectStar(id, fly: true),
-                            ),
-                          ),
-                        )
-                      : SafeArea(
+                  (!isMobile && _viewMode == AppViewMode.explorer)
+                      ? SafeArea(
                           child: Align(
                             alignment: Alignment.centerRight,
                             child: Padding(
@@ -1492,7 +1555,7 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                                 bottom: 14.0,
                               ),
                               child: SizedBox(
-                                width: 440.0,
+                                width: explorerDesktopDocWidth,
                                 child: StarDocumentSheet(
                                   key: const ValueKey<String>(
                                     'enuma-document-sheet',
@@ -1502,17 +1565,78 @@ class _CosmosViewportPageState extends State<CosmosViewportPage>
                                   isMobileLayout: false,
                                   initialEditing: _openDocInEditMode,
                                   onClose: () => _handleSelectStar(null),
-                                  onLocateInCosmos:
-                                      _viewMode == AppViewMode.explorer
-                                          ? () => _locateStarInCosmos(
-                                                _selectedDoc!.id,
-                                              )
-                                          : null,
+                                  onLocateInCosmos: () =>
+                                      _locateStarInCosmos(_selectedDoc!.id),
                                   onSave: _handleUpdateDocument,
                                   onColorChange: _handleChangeNodeColor,
                                   onDelete: _handleDeleteStar,
                                   onJumpToStar: (int id) =>
                                       _handleSelectStar(id, fly: true),
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      : Positioned.fill(
+                          child: GestureDetector(
+                            key: const ValueKey<String>(
+                              'enuma-document-backdrop',
+                            ),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => _handleSelectStar(null),
+                            child: ColoredBox(
+                              color: const Color(0x45020408),
+                              child: SafeArea(
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    isMobile ? 10.0 : 24.0,
+                                    isMobile ? 44.0 : 48.0,
+                                    isMobile ? 10.0 : 24.0,
+                                    math.max(14.0, keyboardInset + 10.0),
+                                  ),
+                                  child: Center(
+                                    child: GestureDetector(
+                                      onTap: () {},
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: isMobile ? 560.0 : 760.0,
+                                          maxHeight: isMobile
+                                              ? math.max(
+                                                  260.0,
+                                                  (viewport.height -
+                                                          keyboardInset) *
+                                                      0.76,
+                                                )
+                                              : math.min(
+                                                  720.0,
+                                                  viewport.height * 0.80,
+                                                ),
+                                        ),
+                                        child: StarDocumentSheet(
+                                          key: const ValueKey<String>(
+                                            'enuma-document-sheet',
+                                          ),
+                                          document: _selectedDoc!,
+                                          draftStore: _draftStore,
+                                          isMobileLayout: isMobile,
+                                          initialEditing: _openDocInEditMode,
+                                          onClose: () =>
+                                              _handleSelectStar(null),
+                                          onLocateInCosmos: _viewMode ==
+                                                  AppViewMode.explorer
+                                              ? () => _locateStarInCosmos(
+                                                    _selectedDoc!.id,
+                                                  )
+                                              : null,
+                                          onSave: _handleUpdateDocument,
+                                          onColorChange: _handleChangeNodeColor,
+                                          onDelete: _handleDeleteStar,
+                                          onJumpToStar: (int id) =>
+                                              _handleSelectStar(id, fly: true),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),

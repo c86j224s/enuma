@@ -27,6 +27,9 @@ class _TestCosmosSource implements CosmosDataSource {
   Future<CosmosFrameView> syncRemoteIfActive() async => _frame;
 
   @override
+  StarDocumentModel? peekCachedStar(int starId) => _store.peek(starId);
+
+  @override
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
     String rawInput, {
     int? colorRgb,
@@ -199,10 +202,14 @@ void main() {
 
     expect(source._frame.starCount, 4);
     expect(drafts.loadCaptureDraft(), isNull);
-    expect(
-      find.byKey(const ValueKey<String>('enuma-document-sheet')),
-      findsOneWidget,
-    );
+    final Finder docSheetFinder =
+        find.byKey(const ValueKey<String>('enuma-document-sheet'));
+    expect(docSheetFinder, findsOneWidget);
+
+    // Verify Document Sheet on Desktop Cosmos View is centered horizontally (x = 640) and spacious (760px wide)
+    final Rect docRect = tester.getRect(docSheetFinder);
+    expect((docRect.center.dx - 640.0).abs(), lessThan(2.0));
+    expect(docRect.width, greaterThanOrEqualTo(720.0));
 
     // Edit document and verify debounced auto-save persists without manual save click
     await tester.tap(
@@ -318,6 +325,26 @@ void main() {
 
     expect(
       find.byKey(const ValueKey<String>('enuma-reset-rotation')),
+      findsOneWidget,
+    );
+
+    // Verify tapping a node directly on canvas opens Document Sheet in 1 frame (< 16ms, zero 300ms double-tap delay!)
+    final double star0Wx = source._frame.starBuffer[0];
+    final double star0Wy = source._frame.starBuffer[1];
+    // Reset rotation first so screen coords are trivial
+    await tester.tap(
+      find.byKey(const ValueKey<String>('enuma-reset-rotation')),
+    );
+    for (int i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 32));
+    }
+    final Offset star0Screen =
+        Offset(640.0 + star0Wx * 0.68, 400.0 + star0Wy * 0.68);
+    await tester.tapAt(star0Screen);
+    // Pump ONLY 1 millisecond (NOT 300ms!) — Document Sheet must already be open!
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(
+      find.byKey(const ValueKey<String>('enuma-document-sheet')),
       findsOneWidget,
     );
   });

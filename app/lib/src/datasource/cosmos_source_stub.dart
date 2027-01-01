@@ -17,6 +17,9 @@ class _StubCosmosDataSource implements CosmosDataSource {
   Future<CosmosFrameView> syncRemoteIfActive() async => _frame;
 
   @override
+  StarDocumentModel? peekCachedStar(int starId) => _store.peek(starId);
+
+  @override
   Future<(CosmosFrameView, StarDocumentModel)> captureStar(
     String rawInput, {
     int? colorRgb,
